@@ -43,7 +43,7 @@ check "before: the tagged songs are in the library" 'grep -q "Tagged One" "$OUT/
 click 880 154 2; shot menu
 click_text "Sort Music into" 5
 shot sort-question
-click_dialog_button "Sort"
+{ click_dialog_button "Sort" || click 843 351; }
 sleep 2; shot sorting
 wait_text "sorted into" 180
 shot sort-finished
@@ -52,6 +52,7 @@ shot albums-after-sort
 (cd $M && find . -type f | sort) > "$OUT/music-after.txt"
 diff "$OUT/music-before.txt" "$OUT/music-after.txt" > "$OUT/music-diff.txt"; cat "$OUT/music-diff.txt"
 
+shot after-sort-click-check
 check "tagged song moved to Sort Band/Sort LP" '[ -n "$(ls "$M/Sort Band/Sort LP/" 2>/dev/null | grep -i "tagged one")" ]'
 check "song with an album artist went to the album artist folder (Sort Band/Sort LP)" '[ -n "$(ls "$M/Sort Band/Sort LP/" 2>/dev/null | grep -iE "random2|tagged two")" ] && [ ! -e "$M/Feat Guy" ]'
 check "untagged track07.mp3 stayed put" '[ -f "$M/Unsorted/track07.mp3" ]'
@@ -67,7 +68,7 @@ check "after: moved songs are still in the library" 'grep -q "Tagged One" "$OUT/
 check "after: the library points at the new place" 'grep -q "Sort%20Band/Sort%20LP\|Sort Band/Sort LP" "$OUT/db-tracks-after.txt"' WARN
 
 # run it a second time: nothing left to move, nothing breaks
-click 880 154 2; click_text "Sort Music into" 5; click_dialog_button "Sort"; sleep 15
+click 880 154 2; click_text "Sort Music into" 5; { click_dialog_button "Sort" || click 843 351; }; sleep 15
 (cd $M && find . -type f | sort) > "$OUT/music-after-second-sort.txt"
 check "a second sort changes nothing" 'diff -q "$OUT/music-after.txt" "$OUT/music-after-second-sort.txt"'
 shot after-second-sort
