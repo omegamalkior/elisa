@@ -11,8 +11,10 @@ permissions:
 
 env:
   # the build run whose AppImage is tested (Dolphin and sort); the updater test uses real releases
-  ARTIFACT_RUN: "47477518681"
-  OLD_BUILD: "37"
+  ARTIFACT_RUN: "47491862780"
+  OLD_BUILD: "43"
+  # build 43 pretends to be 42, so it updates to itself and its own (fixed) restart is tested
+  OLD_BUILD_AS: "42"
   GH_TOKEN: ${{ github.token }}
 
 jobs:
