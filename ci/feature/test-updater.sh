@@ -24,6 +24,9 @@ wait_window Elisa 90
 sleep 20
 WID=$(main_window Elisa); xdotool windowmove $WID 0 0 windowsize $WID 900 648 windowactivate $WID; sleep 3
 OLD_PIDS=$(pgrep -x elisa | tr '\n' ' ')
+# the old copy's AppImage runtime processes (they must all be gone after the restart)
+OLD_RUNTIMES=$(pgrep -f Elisa-album-artist | tr '\n' ' ')
+note "old AppImage runtime processes: $OLD_RUNTIMES"
 note "old Elisa processes: $OLD_PIDS"
 shot old-build-update-banner
 check "old build $OLD_BUILD shows the update banner" 'wait_text "newer Elisa is available" 20'
@@ -53,7 +56,7 @@ check "the old Elisa closed" '! old_running'
 check "a new Elisa started by itself" '[ -n "$NEW_PID" ]'
 # the old AppImage runtime must unmount and exit: only the new copy's mount may remain
 mounts_left() { grep -c " /tmp/.mount_Elisa" /proc/mounts; }
-stale_runtimes() { for p in $(pgrep -f Elisa-album-artist); do readlink /proc/$p/exe 2>/dev/null | grep -q "(deleted)" && echo $p; done; }
+stale_runtimes() { for p in $OLD_RUNTIMES; do kill -0 $p 2>/dev/null && echo $p; done; }
 for i in $(seq 1 20); do [ "$(mounts_left)" -le 1 ] && [ -z "$(stale_runtimes)" ] && break; sleep 1; done
 note "AppImage mounts now: $(mounts_left); old runtime processes left: $(stale_runtimes | paste -sd" ")"
 grep " /tmp/.mount_" /proc/mounts | tee -a "$OUT/checks.txt"
