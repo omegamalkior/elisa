@@ -56,8 +56,8 @@ shot after-sort-click-check
 check "tagged song moved to Sort Band/Sort LP" '[ -n "$(ls "$M/Sort Band/Sort LP/" 2>/dev/null | grep -i "tagged one")" ]'
 check "song with an album artist went to the album artist folder (Sort Band/Sort LP)" '[ -n "$(ls "$M/Sort Band/Sort LP/" 2>/dev/null | grep -iE "random2|tagged two")" ] && [ ! -e "$M/Feat Guy" ]'
 check "untagged track07.mp3 stayed put" '[ -f "$M/Unsorted/track07.mp3" ]'
-check "untagged 'Nobody Known - Mystery Song.mp3' stayed put" '[ -f "$M/Unsorted/Nobody Known - Mystery Song.mp3" ]' NOTE
-check "untagged 'Solo Guy - Untagged Song.mp3' (known artist in the name) stayed put" '[ -f "$M/Unsorted/Solo Guy - Untagged Song.mp3" ]' NOTE
+check "untagged 'Nobody Known - Mystery Song.mp3' stayed put" '[ -f "$M/Unsorted/Nobody Known - Mystery Song.mp3" ]'
+check "untagged 'Solo Guy - Untagged Song.mp3' (known artist in the name) stayed put" '[ -f "$M/Unsorted/Solo Guy - Untagged Song.mp3" ]'
 check "hidden song stayed where it was" '[ -f "$M/Unsorted/Hidden One.mp3" ] && [ ! -e "$M/Hidden Band" ]'
 check "hidden album stayed where it was" '[ -f "$M/Misc/ga1.mp3" ] && [ -f "$M/Misc/ga2.mp3" ] && [ ! -e "$M/Ghost Band" ]'
 check "hidden list unchanged" '[ "$(sha256sum $DATA/hidden-music.json | cut -d" " -f1)" = "$HIDDEN_SHA" ]'

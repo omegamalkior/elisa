@@ -210,8 +210,17 @@ DataTypes::TrackDataType FileScanner::scanOneFile(const QUrl &scanFile)
     }
 }
 
+void FileScanner::setGuessFromFileName(bool guess)
+{
+    mGuessFromFileName = guess;
+}
+
 void FileScanner::fillInFromFileName(const QString &fileName, DataTypes::TrackDataType &trackData)
 {
+    if (!mGuessFromFileName) {
+        return;
+    }
+
     // only Elisa's library gets these guesses: the file and its name stay as they are
 
     // songs without an artist tag: artist and title from the file name

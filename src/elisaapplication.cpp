@@ -1069,6 +1069,8 @@ MusicOrganizer::TagReader prepareTags(const QStringList &items, const QSet<QUrl>
     };
     auto songs = std::make_shared<QHash<QString, Song>>();
     FileScanner scanner;
+    // sorted by the songs' own tags only: a song without tags stays where it is
+    scanner.setGuessFromFileName(false);
 
     QStringList files;
     for (const auto &item : items) {

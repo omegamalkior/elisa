@@ -33,6 +33,9 @@ public:
 
     QUrl searchForCoverFile(const QString &localFileName);
 
+    /// off: only real tags, nothing guessed from the file name or looked up (used when moving files)
+    void setGuessFromFileName(bool guess);
+
 private:
 
     void scanProperties(const QString &localFileName, DataTypes::TrackDataType &trackData);
@@ -43,6 +46,8 @@ private:
     bool checkEmbeddedCoverImage(const QString &localFileName);
 
     std::unique_ptr<FileScannerPrivate> d;
+
+    bool mGuessFromFileName = true;
 
 };
 
