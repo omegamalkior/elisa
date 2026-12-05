@@ -1,0 +1,61 @@
+name: Bug hunt (unit tests, sanitizers, messy library GUI sweep)
+
+on:
+  push:
+    branches: [bug-hunt]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # Elisa's own unit tests: this fork, and the untouched upstream release it started from (to tell old failures from new ones)
+  unit-tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: fork, ref: "" }
+          - { name: upstream-26.08.3, ref: 3a41aa8c }
+    runs-on: ubuntu-latest
+    container: { image: "archlinux:latest" }
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: "${{ matrix.ref }}" }
+      - uses: actions/checkout@v4
+        with: { path: hunt }
+      - name: Build
+        run: sh hunt/ci/bughunt/build.sh plain
+      - name: Unit tests
+        run: |
+          mkdir -p results
+          cd build && QT_QPA_PLATFORM=offscreen dbus-run-session -- ctest --output-on-failure --timeout 600 -j4 2>&1 | tee ../results/ctest.txt || true
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: "unit-tests-${{ matrix.name }}", path: results }
+
+  sanitizers:
+    runs-on: ubuntu-latest
+    container: { image: "archlinux:latest" }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build with AddressSanitizer and UndefinedBehaviorSanitizer
+        run: sh ci/bughunt/build.sh asan
+      - name: Unit tests under the sanitizers
+        run: |
+          mkdir -p results/unit-san
+          cd build && ASAN_OPTIONS="detect_leaks=0:log_path=$GITHUB_WORKSPACE/results/unit-san/asan" UBSAN_OPTIONS="print_stacktrace=1:log_path=$GITHUB_WORKSPACE/results/unit-san/ubsan" \
+            QT_QPA_PLATFORM=offscreen dbus-run-session -- ctest --output-on-failure --timeout 900 -j4 2>&1 | tee ../results/ctest-sanitizers.txt || true
+      - name: Import to Music script with hostile input
+        run: |
+          useradd -m deck; chown -R deck "$GITHUB_WORKSPACE"
+          runuser -u deck -- env OUT=$GITHUB_WORKSPACE/results/import bash ci/bughunt/import-hostile.sh || true
+      - name: The app with a big messy library
+        timeout-minutes: 120
+        run: |
+          install -d -o deck -m 700 /tmp/xdg-deck
+          runuser -u deck -- env HOME=/home/deck USER=deck XDG_RUNTIME_DIR=/tmp/xdg-deck OUT=$GITHUB_WORKSPACE/results/gui ELISA=/usr/bin/elisa BIG=3000 \
+            QT_QPA_PLATFORMTHEME=kde dbus-run-session -- bash ci/bughunt/gui-hunt.sh || true
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: sanitizers, path: results }
