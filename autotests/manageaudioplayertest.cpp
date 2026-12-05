@@ -7114,7 +7114,7 @@ void ManageAudioPlayerTest::testRestoreSettingsAutomaticPlayAndPosition()
     QCOMPARE(playerPauseSpy.count(), 0);
     QCOMPARE(playerStopSpy.count(), 0);
     QCOMPARE(skipNextTrackSpy.count(), 0);
-    QCOMPARE(seekSpy.count(), 1);
+    QCOMPARE(seekSpy.count(), 0); // the fork seeks once the song has loaded
     QCOMPARE(myPlayList.data(myPlayList.index(0, 0), ManageAudioPlayerTest::IsPlayingRole).toBool(), false);
     QCOMPARE(myPlayList.data(myPlayList.index(1, 0), ManageAudioPlayerTest::IsPlayingRole).toBool(), false);
     QCOMPARE(myPlayList.data(myPlayList.index(2, 0), ManageAudioPlayerTest::IsPlayingRole).toBool(), false);
@@ -7140,7 +7140,7 @@ void ManageAudioPlayerTest::testRestoreSettingsAutomaticPlayAndPosition()
     QCOMPARE(playerPauseSpy.count(), 0);
     QCOMPARE(playerStopSpy.count(), 0);
     QCOMPARE(skipNextTrackSpy.count(), 0);
-    QCOMPARE(seekSpy.count(), 1);
+    QCOMPARE(seekSpy.count(), 0); // the fork seeks once the song has loaded
     QCOMPARE(myPlayList.data(myPlayList.index(0, 0), ManageAudioPlayerTest::IsPlayingRole).toBool(), false);
     QCOMPARE(myPlayList.data(myPlayList.index(1, 0), ManageAudioPlayerTest::IsPlayingRole).toBool(), false);
     QCOMPARE(myPlayList.data(myPlayList.index(2, 0), ManageAudioPlayerTest::IsPlayingRole).toBool(), false);
@@ -7165,7 +7165,7 @@ void ManageAudioPlayerTest::testRestoreSettingsAutomaticPlayAndPosition()
     QCOMPARE(playerPauseSpy.count(), 0);
     QCOMPARE(playerStopSpy.count(), 0);
     QCOMPARE(skipNextTrackSpy.count(), 0);
-    QCOMPARE(seekSpy.count(), 1);
+    QCOMPARE(seekSpy.count(), 0); // the fork seeks once the song has loaded
     QCOMPARE(myPlayList.data(myPlayList.index(0, 0), ManageAudioPlayerTest::IsPlayingRole).toBool(), false);
     QCOMPARE(myPlayList.data(myPlayList.index(1, 0), ManageAudioPlayerTest::IsPlayingRole).toBool(), false);
     QCOMPARE(myPlayList.data(myPlayList.index(2, 0), ManageAudioPlayerTest::IsPlayingRole).toBool(), false);
@@ -7188,7 +7188,7 @@ void ManageAudioPlayerTest::testRestoreSettingsAutomaticPlayAndPosition()
     QCOMPARE(playerPauseSpy.count(), 0);
     QCOMPARE(playerStopSpy.count(), 0);
     QCOMPARE(skipNextTrackSpy.count(), 0);
-    QCOMPARE(seekSpy.count(), 1);
+    QCOMPARE(seekSpy.count(), 0); // the fork seeks once the song has loaded
     QCOMPARE(myPlayList.data(myPlayList.index(0, 0), ManageAudioPlayerTest::IsPlayingRole).toBool(), false);
     QCOMPARE(myPlayList.data(myPlayList.index(1, 0), ManageAudioPlayerTest::IsPlayingRole).toBool(), false);
     QCOMPARE(myPlayList.data(myPlayList.index(2, 0), ManageAudioPlayerTest::IsPlayingRole).toBool(), false);

@@ -26,9 +26,13 @@
 #include <QSet>
 #include <QStandardPaths>
 #include <QThread>
+#include <QThreadPool>
 #include <QTimer>
 #include <QUrlQuery>
 #include <QtConcurrentRun>
+
+#include <algorithm>
+#include <atomic>
 
 using namespace Qt::Literals::StringLiterals;
 
@@ -41,6 +45,34 @@ QSet<QString> pending;
 
 QMutex requestMutex; // one request at a time, a second apart
 qint64 lastRequest = 0;
+
+// Lookups run on their own small pool, never Qt's shared one: they wait on the network, and the shared pool
+// is also used for importing and sorting music and is waited for in full when the application quits.
+std::atomic_bool stopping{false};
+QThreadPool *lookupPool()
+{
+    static auto *pool = [] {
+        auto *created = new QThreadPool;
+        created->setMaxThreadCount(2);
+        // on quit: drop what is still queued, stop what is running, and wait only for that to wind down
+        qAddPostRoutine([] {
+            stopping = true;
+            lookupPool()->clear();
+            lookupPool()->waitForDone(5000);
+        });
+        return created;
+    }();
+    return pool;
+}
+
+// sleeps, but wakes up at once when the application quits
+void waitUnlessQuitting(qint64 milliseconds)
+{
+    const auto end = QDateTime::currentMSecsSinceEpoch() + milliseconds;
+    while (!stopping && QDateTime::currentMSecsSinceEpoch() < end) {
+        QThread::msleep(static_cast<unsigned long>(std::min<qint64>(100, end - QDateTime::currentMSecsSinceEpoch())));
+    }
+}
 
 QString cacheFile()
 {
@@ -147,15 +179,15 @@ QByteArray httpGet(const QUrl &url, bool *ok, int timeoutMs = 15000)
     const bool musicBrainz = url.host() == u"musicbrainz.org"_s;
     QNetworkAccessManager network;
     QByteArray body;
-    for (int attempt = 0; attempt < 3 && !*ok; ++attempt) {
+    for (int attempt = 0; attempt < 3 && !*ok && !stopping; ++attempt) {
         if (musicBrainz) {
             const auto wait = lastRequest + 1100 * (attempt + 1) - QDateTime::currentMSecsSinceEpoch();
             if (wait > 0) {
-                QThread::msleep(static_cast<unsigned long>(wait));
+                waitUnlessQuitting(wait);
             }
             lastRequest = QDateTime::currentMSecsSinceEpoch();
         } else if (attempt > 0) {
-            QThread::msleep(1000);
+            waitUnlessQuitting(1000);
         }
         QNetworkRequest request{url};
         request.setHeader(QNetworkRequest::UserAgentHeader,
@@ -166,7 +198,17 @@ QByteArray httpGet(const QUrl &url, bool *ok, int timeoutMs = 15000)
         QEventLoop loop;
         QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
         QTimer::singleShot(timeoutMs + 1000, &loop, &QEventLoop::quit);
+        QTimer quitCheck;
+        QObject::connect(&quitCheck, &QTimer::timeout, &loop, [&loop] {
+            if (stopping) {
+                loop.quit();
+            }
+        });
+        quitCheck.start(100);
         loop.exec();
+        if (stopping && !reply->isFinished()) {
+            reply->abort();
+        }
         const auto status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         if (reply->isFinished() && reply->error() == QNetworkReply::NoError && status == 200) {
             body = reply->readAll();
@@ -391,7 +433,7 @@ void AlbumLookup::requestInBackground(const QString &artist, const QString &titl
         }
         pending.insert(key);
     }
-    auto future = QtConcurrent::run([this, artist, title, file] {
+    auto future = QtConcurrent::run(lookupPool(), [this, artist, title, file] {
         const auto album = lookup(artist, title);
         {
             QMutexLocker locker{&cacheMutex};
@@ -467,7 +509,7 @@ void AlbumLookup::requestCover(const QString &artist, const QString &album, cons
     if (!startPending(key)) {
         return;
     }
-    auto future = QtConcurrent::run([this, artist, album, file, key] {
+    auto future = QtConcurrent::run(lookupPool(), [this, artist, album, file, key] {
         const auto cover = fetchCover(artist, album);
         endPending(key);
         if (!cover.isEmpty()) {
@@ -564,7 +606,7 @@ void AlbumLookup::requestArtistPhoto(const QString &artist)
     if (!startPending(key)) {
         return;
     }
-    auto future = QtConcurrent::run([this, artist, key] {
+    auto future = QtConcurrent::run(lookupPool(), [this, artist, key] {
         const auto photo = fetchArtistPhoto(artist);
         endPending(key);
         if (!photo.isEmpty()) {

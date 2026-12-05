@@ -28,7 +28,7 @@ class ViewsModelTests : public QObject, public DatabaseTestData
     Q_OBJECT
 
 private:
-    const int mNumOfBaseViews = 9;
+    const int mNumOfBaseViews = 10; // the fork adds Recently Added
 
 private Q_SLOTS:
 

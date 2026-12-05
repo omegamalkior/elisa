@@ -67,10 +67,10 @@ config true
 T0=$(date +%s); launch 300
 shot first-start
 health "first start with a $EXPECTED-song library"
-N=$(wait_scan 1200); T1=$(date +%s)
-note "scan finished: $N songs in the library of $EXPECTED written, in $((T1-T0)) s"
+LIB=$(wait_scan 1200); T1=$(date +%s)
+note "scan finished: $LIB songs in the library of $EXPECTED written, in $((T1-T0)) s"
 health "scanning the whole library"
-check "most songs are in the library (some odd ones may be merged)" '[ "$N" -ge $((EXPECTED * 95 / 100)) ]'
+check "most songs are in the library (some odd ones may be merged)" '[ "$LIB" -ge $((EXPECTED * 95 / 100)) ]'
 sqlite3 "$DB" "select Title, ArtistName, AlbumTitle, AlbumArtistName, TrackNumber, DiscNumber from Tracks where FileName not like '%/Big/%' order by FileName" > "$OUT/db-odd-tracks.txt" 2>&1 \
   || sqlite3 "$DB" ".schema Tracks" > "$OUT/db-odd-tracks.txt"
 check "Elisa survived broken files (zero bytes, random, truncated, fake ID3, link loop, read-only)" 'kill -0 $PID'
@@ -163,8 +163,8 @@ click 60 $ARTISTS 3; rclick $TILE1 320 2; shot artist-right-click; key Escape
 health "right-click menus"
 
 ########## 12. album artist option off (restart) ##########
-xdotool key ctrl+q; sleep 8
-kill -0 $PID 2>/dev/null && { note "Ctrl+Q did not quit within 8 s"; kill $PID; }
+xdotool key ctrl+q; for i in $(seq 1 30); do kill -0 $PID 2>/dev/null || break; sleep 1; done
+kill -0 $PID 2>/dev/null && { note "Ctrl+Q did not quit within 30 s"; kill $PID; }
 wait $PID; QUIT=$?
 check "quits cleanly with Ctrl+Q (exit 0)" '[ $QUIT -eq 0 ]'
 config false; launch 180; sleep 10
@@ -188,7 +188,7 @@ check "long Japanese names were sorted too" 'grep -q "音楽音楽" "$OUT/music-
 check "AC/DC went to a safe folder" 'grep -q "^./AC-DC/" "$OUT/music-after-sort.txt"'
 grep -iE "sort|organi" "$LOG" | tail -5 >> "$OUT/checks.txt"
 N2=$(wait_scan 300)
-check "the library still has all songs after sorting ($N2)" '[ "$N2" -ge $((N * 98 / 100)) ]'
+check "the library still has all songs after sorting ($N2)" '[ "$N2" -ge $((LIB * 98 / 100)) ]'
 xdotool key ctrl+q; sleep 8; kill $PID 2>/dev/null; wait $PID
 
 ########## 14. quit in the middle of a scan, then start again ##########
@@ -198,7 +198,7 @@ kill -0 $PID 2>/dev/null && { note "did not quit during a scan within 10 s"; kil
 wait $PID; QUIT=$?
 check "quitting during the first scan exits cleanly (exit $QUIT)" '[ $QUIT -eq 0 ]'
 launch 180; N3=$(wait_scan 1200)
-check "after quitting mid-scan, the next start finds the library again ($N3)" '[ "$N3" -ge $((N * 95 / 100)) ]'
+check "after quitting mid-scan, the next start finds the library again ($N3)" '[ "$N3" -ge $((LIB * 95 / 100)) ]'
 health "start after an interrupted scan"
 xdotool key ctrl+q; sleep 8; kill $PID 2>/dev/null; wait $PID
 

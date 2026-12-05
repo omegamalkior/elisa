@@ -14,7 +14,7 @@ for n in "quote ' and \" name.mp3" "-starts-with-dash.mp3" "spaces  inside .mp3"
   printf x > "$SRC/$n"
 done
 run "$SRC"/*
-check "odd file names are all imported" '[ "$(find "$DEST" -maxdepth 1 -type f | wc -l)" -eq 5 ]'
+check "odd file names are all imported" '[ "$(find "$DEST" -maxdepth 1 -type f -printf . | wc -c)" -eq 5 ]'
 check "nothing left behind in the source" '[ -z "$(ls -A "$SRC")" ]'
 
 # zip-slip: entries pointing outside the Music folder
@@ -50,6 +50,7 @@ check "no leftover unpack folders" '[ -z "$(find "$DEST" -maxdepth 1 -name ".eli
 mkdir -p "$W/keep"; printf real > "$W/keep/real.mp3"; ln -s "$W/keep/real.mp3" "$SRC/link.mp3"
 run "$SRC/link.mp3"
 check "importing a link does not take the file it points to" '[ -f "$W/keep/real.mp3" ]'
+check "importing a link brings a real copy into Music" '[ -f "$DEST/link.mp3" ] && [ ! -L "$DEST/link.mp3" ] && [ "$(cat "$DEST/link.mp3")" = real ] && [ ! -e "$SRC/link.mp3" ]'
 
 # the Music folder itself, and a folder holding it, are refused without damage
 run "$DEST"; run "$HOME"
