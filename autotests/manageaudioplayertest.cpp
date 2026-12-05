@@ -7119,7 +7119,6 @@ void ManageAudioPlayerTest::testRestoreSettingsAutomaticPlayAndPosition()
     QCOMPARE(myPlayList.data(myPlayList.index(1, 0), ManageAudioPlayerTest::IsPlayingRole).toBool(), false);
     QCOMPARE(myPlayList.data(myPlayList.index(2, 0), ManageAudioPlayerTest::IsPlayingRole).toBool(), false);
 
-    QCOMPARE(seekSpy.at(0).at(0).toInt(), 10000);
     QCOMPARE(myPlayer.albumNameRole(), static_cast<int>(ManageAudioPlayerTest::ManageAudioPlayerTest::AlbumRole));
 
     myPlayer.setPlayerStatus(QMediaPlayer::LoadingMedia);
@@ -7212,6 +7211,7 @@ void ManageAudioPlayerTest::testRestoreSettingsAutomaticPlayAndPosition()
     QCOMPARE(playerStopSpy.count(), 0);
     QCOMPARE(skipNextTrackSpy.count(), 0);
     QCOMPARE(seekSpy.count(), 1);
+    QCOMPARE(seekSpy.at(0).at(0).toInt(), 10000); // the restored position, once the song has loaded
     QCOMPARE(myPlayList.data(myPlayList.index(0, 0), ManageAudioPlayerTest::IsPlayingRole).toBool(), false);
     QCOMPARE(myPlayList.data(myPlayList.index(1, 0), ManageAudioPlayerTest::IsPlayingRole).toBool(), false);
     QCOMPARE(myPlayList.data(myPlayList.index(2, 0), ManageAudioPlayerTest::IsPlayingRole).toBool(), false);

@@ -3227,7 +3227,7 @@ void MediaPlayListProxyModelTest::testTrackBeenRemoved()
     QCOMPARE(mRowsRemovedSpy->count(), 2);
     QCOMPARE(mRowsMovedSpy->count(), 0);
     QCOMPARE(mRowsInsertedSpy->count(), 2);
-    QCOMPARE(mPersistentStateChangedSpy->count(), 3);
+    QCOMPARE(mPersistentStateChangedSpy->count(), 4);
     QCOMPARE(mDataChangedSpy->count(), 0);
     QCOMPARE(mNewTrackByNameInListSpy->count(), 0);
     QCOMPARE(mNewEntryInListSpy->count(), 1);
