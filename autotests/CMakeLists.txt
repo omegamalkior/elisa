@@ -209,3 +209,9 @@ ecm_add_test(lyricsmodeltest.cpp
     TEST_NAME "lyricsModelTest"
     LINK_LIBRARIES Qt::Test elisaLib
 )
+
+ecm_add_test(musicorganizertest.cpp
+    TEST_NAME "musicOrganizerTest"
+    LINK_LIBRARIES Qt::Test elisaLib
+)
+target_include_directories(musicOrganizerTest PRIVATE ${CMAKE_SOURCE_DIR}/src)

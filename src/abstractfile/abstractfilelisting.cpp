@@ -190,20 +190,28 @@ void AbstractFileListing::scanDirectory(QSet<QString> &guard,
         }
     }
 
-    auto &currentDirectoryListingFiles = d->mDiscoveredDirectories[path];
+    // Work on a copy: removing a sub-folder erases entries of mDiscoveredDirectories, and erasing from a
+    // QHash moves its other entries, so a reference into it (and a set iterated while removing from it)
+    // would point at freed memory. This crashed when many folders disappeared at once (sorting music).
     auto allRemovedTracks = QList<QUrl>();
-
-    for (const auto &removedFilePath : currentDirectoryListingFiles) {
-        if (currentFilesList.contains(removedFilePath.path)) {
-            continue;
+    QList<FileSystemPath> removedEntries;
+    const auto previousListing = d->mDiscoveredDirectories.value(path);
+    for (const auto &oneEntry : previousListing) {
+        if (!currentFilesList.contains(oneEntry.path)) {
+            removedEntries.push_back(oneEntry);
         }
+    }
 
+    for (const auto &removedFilePath : std::as_const(removedEntries)) {
         if (removedFilePath.isFile) {
             allRemovedTracks.push_back(removedFilePath.path);
         } else {
             removeFile(removedFilePath.path, allRemovedTracks);
         }
+    }
 
+    auto &currentDirectoryListingFiles = d->mDiscoveredDirectories[path];
+    for (const auto &removedFilePath : std::as_const(removedEntries)) {
         currentDirectoryListingFiles.remove(removedFilePath);
     }
 
@@ -422,13 +430,12 @@ void AbstractFileListing::emitNewFiles(const DataTypes::ListTrackDataType &track
 
 void AbstractFileListing::removeDirectory(const QUrl &removedDirectory, QList<QUrl> &allRemovedFiles)
 {
-    const auto itRemovedDirectory = d->mDiscoveredDirectories.constFind(removedDirectory);
-
-    if (itRemovedDirectory == d->mDiscoveredDirectories.cend()) {
+    if (!d->mDiscoveredDirectories.contains(removedDirectory)) {
         return;
     }
 
-    const auto &currentRemovedDirectory = *itRemovedDirectory;
+    // taken out first: the sub-folders removed below erase other entries, which moves this one
+    const auto currentRemovedDirectory = d->mDiscoveredDirectories.take(removedDirectory);
     for (const auto &itFile : currentRemovedDirectory) {
         if (itFile.path.isValid() && !itFile.path.isEmpty()) {
             removeFile(itFile.path, allRemovedFiles);
@@ -437,8 +444,6 @@ void AbstractFileListing::removeDirectory(const QUrl &removedDirectory, QList<QU
             }
         }
     }
-
-    d->mDiscoveredDirectories.erase(itRemovedDirectory);
 }
 
 void AbstractFileListing::removeFile(const QUrl &oneRemovedTrack, QList<QUrl> &allRemovedFiles)

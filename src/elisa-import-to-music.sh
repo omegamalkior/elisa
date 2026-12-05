@@ -77,7 +77,14 @@ import_archive() {   # $1 = archive, $2 = kind, $3 = name without extension
 
 for item in "$@"; do
     [ -e "$item" ] || continue
-    item=$(realpath -- "$item" 2>/dev/null || printf '%s' "$item")
+    # a link is imported as a copy of what it points to; the original stays where it is
+    link=0
+    if [ -L "$item" ]; then
+        link=1
+        item=$(cd -P -- "$(dirname -- "$item")" && pwd)/${item##*/}
+    else
+        item=$(realpath -- "$item" 2>/dev/null || printf '%s' "$item")
+    fi
     name=${item##*/}
     lower=$(printf '%s' "$name" | tr '[:upper:]' '[:lower:]')
 
@@ -105,7 +112,10 @@ $name"
         fi
     elif [ "$inside" -eq 1 ]; then
         continue
-    elif target=$(unique "$dest/$name") && mv -- "$item" "$target"; then
+    elif [ "$link" -eq 1 ] && target=$(unique "$dest/$name") && cp -RL -- "$item" "$target" && rm -f -- "$item"; then
+        note "$target"
+        moved=$((moved + 1))
+    elif [ "$link" -eq 0 ] && target=$(unique "$dest/$name") && mv -- "$item" "$target"; then
         note "$target"
         moved=$((moved + 1))
     else

@@ -74,7 +74,28 @@ QString MusicOrganizer::folderName(const QString &tag, const QString &fallback)
     while (name.endsWith(u'.') || name.endsWith(u' ')) {
         name.chop(1);
     }
-    name = name.left(120).trimmed();
+    // file systems take at most 255 bytes per name: keep whole characters up to 120 of them or 200 bytes,
+    // so a long Japanese name fits and an emoji is never cut in half
+    QString shortened;
+    qsizetype bytes = 0;
+    qsizetype characters = 0;
+    for (qsizetype i = 0; i < name.size() && characters < 120;) {
+        const auto width = (name.at(i).isHighSurrogate() && i + 1 < name.size() && name.at(i + 1).isLowSurrogate()) ? 2 : 1;
+        const auto piece = name.mid(i, width);
+        const auto pieceBytes = piece.toUtf8().size();
+        if (bytes + pieceBytes > 200) {
+            break;
+        }
+        shortened += piece;
+        bytes += pieceBytes;
+        i += width;
+        ++characters;
+    }
+    name = shortened.trimmed();
+    while (name.endsWith(u'.')) {
+        name.chop(1);
+        name = name.trimmed();
+    }
     return name.isEmpty() ? fallback : name;
 }
 
