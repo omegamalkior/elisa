@@ -189,6 +189,21 @@ check "AC/DC went to a safe folder" 'grep -q "^./AC-DC/" "$OUT/music-after-sort.
 grep -iE "sort|organi" "$LOG" | tail -5 >> "$OUT/checks.txt"
 N2=$(wait_scan 300)
 check "the library still has all songs after sorting ($N2)" '[ "$N2" -ge $((LIB * 98 / 100)) ]'
+
+# folders vanishing while Elisa watches them (this crashed the folder watcher): five rounds of
+# moving every folder into one, then sorting it all back out
+for round in 1 2 3 4 5; do
+  mkdir -p "$M/Pile $round"
+  for d in "$M"/*/; do case "$d" in *"/Pile "*) ;; *) mv "$d" "$M/Pile $round/" 2>/dev/null ;; esac; done
+  sleep 3
+  health "move every folder into one, while Elisa watches (round $round)"
+  click 880 154 2; click_text "Sort Music into" 5 || note "Sort menu entry not found"
+  { click_dialog_button "Sort" || click 843 351; }
+  wait_text "sorted into" 900; sleep 5
+  health "sort everything back out (round $round)"
+done
+(cd "$M" && find . -type f | sort) > "$OUT/music-after-stress.txt"
+check "five rounds of piling up and sorting lost no file" '[ "$(wc -l < "$OUT/music-after-stress.txt")" -eq "$BEFORE" ]'
 xdotool key ctrl+q; sleep 8; kill $PID 2>/dev/null; wait $PID
 
 ########## 14. quit in the middle of a scan, then start again ##########
