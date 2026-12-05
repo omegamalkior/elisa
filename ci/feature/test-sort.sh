@@ -43,7 +43,7 @@ check "before: the tagged songs are in the library" 'grep -q "Tagged One" "$OUT/
 click 880 154 2; shot menu
 click_text "Sort Music into" 5
 shot sort-question
-click_text "Sort" 5 last
+click_dialog_button "Sort"
 sleep 2; shot sorting
 wait_text "sorted into" 180
 shot sort-finished
@@ -67,7 +67,7 @@ check "after: moved songs are still in the library" 'grep -q "Tagged One" "$OUT/
 check "after: the library points at the new place" 'grep -q "Sort%20Band/Sort%20LP\|Sort Band/Sort LP" "$OUT/db-tracks-after.txt"' WARN
 
 # run it a second time: nothing left to move, nothing breaks
-click 880 154 2; click_text "Sort Music into" 5; click_text "Sort" 5 last; sleep 15
+click 880 154 2; click_text "Sort Music into" 5; click_dialog_button "Sort"; sleep 15
 (cd $M && find . -type f | sort) > "$OUT/music-after-second-sort.txt"
 check "a second sort changes nothing" 'diff -q "$OUT/music-after.txt" "$OUT/music-after-second-sort.txt"'
 shot after-second-sort

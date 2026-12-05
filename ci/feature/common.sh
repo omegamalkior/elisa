@@ -104,3 +104,11 @@ make_song() {   # $1 = file, $2 = title, $3 = artist, $4 = album, $5 = album art
   [ -n "$6" ] && meta+=(-metadata "track=$6")
   ffmpeg -loglevel error -y -f lavfi -i "sine=frequency=$((300 + RANDOM % 600)):duration=4" "${meta[@]}" "$1"
 }
+
+# a dialog's button: the text to the right of "Cancel", on the same row
+click_dialog_button() {   # $1 = button text
+  local c; c=$(find_text "Cancel" last)
+  [ -z "$c" ] && { echo "no Cancel button on screen"; return 1; }
+  set -- "$1" $c
+  click_text "$1" 3 first "$2,$(( $3 - 18 )),1280,$(( $3 + 18 ))"
+}

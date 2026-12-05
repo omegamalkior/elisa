@@ -29,7 +29,7 @@ check "old build $OLD_BUILD shows the update banner" 'wait_text "newer Elisa is 
 
 click_text "Update Now" 20 || click 763 207
 sleep 4; shot downloading
-check "download finished and the update was installed (banner says Restart)" 'wait_text "Restart Now" 240'
+check "download finished and the update was installed (banner says Restart)" 'wait_text "Restart Elisa to use it" 240'
 shot installed-ready-to-restart
 NEW_SHA=$(sha256sum "$APP" | cut -d' ' -f1)
 note "file on disk now: $NEW_SHA"
@@ -38,7 +38,7 @@ check "the AppImage is still executable" '[ -x "$APP" ]'
 check "no leftover download file" '! ls "$APP".update-part >/dev/null 2>&1'
 ls -la "$APPDIR_HOME" | tee -a "$OUT/checks.txt"
 
-click_text "Restart Now" 10
+click_text "Restart Now" 3 || click 835 207
 shot right-after-restart-click
 # the old copy must close and a new one must start from the same file
 NEW_PID=""
