@@ -327,7 +327,42 @@ void UpdateChecker::restart()
 
     // start again a moment later, once this copy has closed (only one Elisa runs at a time)
     if (mKind == InstallKind::AppImage) {
-        QProcess::startDetached(u"/bin/sh"_s, {u"-c"_s, u"sleep 2; exec \"$0\""_s, mAppImagePath});
+        // the waiting shell must hold nothing inside this copy's mount (working folder, open files),
+        // or the old AppImage runtime can't unmount and stays running in the background
+        QProcess relaunch;
+        relaunch.setProgram(u"/bin/sh"_s);
+        relaunch.setArguments({u"-c"_s, u"sleep 2; exec \"$0\""_s, mAppImagePath});
+        relaunch.setWorkingDirectory(QDir::homePath());
+        auto environment = QProcessEnvironment::systemEnvironment();
+        environment.remove(u"ELISA_FORK_BUILD_NUMBER_OVERRIDE"_s);
+        const auto mountDir = qEnvironmentVariable("APPDIR");
+        if (!mountDir.isEmpty()) {
+            const auto keys = environment.keys();
+            for (const auto &key : keys) {
+                const auto value = environment.value(key);
+                if (!value.contains(mountDir)) {
+                    continue;
+                }
+                // keep the user's own entries of lists like PATH, drop the ones inside the mount
+                QStringList kept;
+                const auto parts = value.split(u':');
+                for (const auto &part : parts) {
+                    if (!part.contains(mountDir)) {
+                        kept.append(part);
+                    }
+                }
+                if (kept.isEmpty()) {
+                    environment.remove(key);
+                } else {
+                    environment.insert(key, kept.join(u':'));
+                }
+            }
+        }
+        relaunch.setProcessEnvironment(environment);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
+        relaunch.setUnixProcessParameters(QProcess::UnixProcessFlag::CloseFileDescriptors | QProcess::UnixProcessFlag::ResetSignalHandlers);
+#endif
+        relaunch.startDetached();
     } else if (mKind == InstallKind::Flatpak) {
         QProcess::startDetached(u"flatpak-spawn"_s, {u"--host"_s, u"sh"_s, u"-c"_s, u"sleep 2; exec flatpak run "_s + flatpakAppId});
     }

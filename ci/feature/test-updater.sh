@@ -18,7 +18,8 @@ LATEST_SHA=$(echo "$LATEST_JSON" | python3 -c 'import json,sys; print([a["digest
 LATEST_BUILD=${LATEST_TAG##*-}
 note "starting from build $OLD_BUILD ($OLD_SHA), latest release is $LATEST_TAG ($LATEST_SHA)"
 
-ELISA_UPDATE_GITHUB_TOKEN=$GH_TOKEN "$APP" > "$OUT/elisa.log" 2>&1 &
+# OLD_BUILD_AS: make the old build believe it is this older number (to test a fix in the restart of the newest build)
+${OLD_BUILD_AS:+env ELISA_FORK_BUILD_NUMBER_OVERRIDE=$OLD_BUILD_AS} ELISA_UPDATE_GITHUB_TOKEN=$GH_TOKEN "$APP" > "$OUT/elisa.log" 2>&1 &
 wait_window Elisa 90
 sleep 20
 WID=$(main_window Elisa); xdotool windowmove $WID 0 0 windowsize $WID 900 648 windowactivate $WID; sleep 3
@@ -50,6 +51,13 @@ note "new Elisa process: ${NEW_PID:-none}; still running old: $(for p in $OLD_PI
 old_running() { for p in $OLD_PIDS; do kill -0 $p 2>/dev/null && return 0; done; return 1; }
 check "the old Elisa closed" '! old_running'
 check "a new Elisa started by itself" '[ -n "$NEW_PID" ]'
+# the old AppImage runtime must unmount and exit: only the new copy's mount may remain
+mounts_left() { grep -c " /tmp/.mount_Elisa" /proc/mounts; }
+stale_runtimes() { for p in $(pgrep -f Elisa-album-artist); do readlink /proc/$p/exe 2>/dev/null | grep -q "(deleted)" && echo $p; done; }
+for i in $(seq 1 20); do [ "$(mounts_left)" -le 1 ] && [ -z "$(stale_runtimes)" ] && break; sleep 1; done
+note "AppImage mounts now: $(mounts_left); old runtime processes left: $(stale_runtimes | paste -sd" ")"
+grep " /tmp/.mount_" /proc/mounts | tee -a "$OUT/checks.txt"
+check "the old AppImage runtime closed and unmounted (nothing left behind)" '[ "$(mounts_left)" -le 1 ] && [ -z "$(stale_runtimes)" ]'
 if [ -n "$NEW_PID" ]; then
   tr '\0' '\n' < /proc/$NEW_PID/environ | grep -E '^(APPIMAGE|APPDIR|ARGV0|QT_PLUGIN_PATH|XDG_DATA_DIRS|LD_LIBRARY_PATH)=' > "$OUT/new-process-env.txt"
   cat "$OUT/new-process-env.txt"
