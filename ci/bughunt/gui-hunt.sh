@@ -199,7 +199,13 @@ for round in 1 2 3 4 5; do
   health "move every folder into one, while Elisa watches (round $round)"
   click 880 154 2; click_text "Sort Music into" 5 || note "Sort menu entry not found"
   { click_dialog_button "Sort" || click 843 351; }
-  wait_text "sorted into" 900; sleep 5
+  # done when the log says so and nothing is left in the pile (the "Done" message is brief)
+  for i in $(seq 1 120); do
+    [ "$(grep -c "Music folder sorted:" "$LOG")" -ge "$round" ] && [ -z "$(find "$M/Pile $round" -type f 2>/dev/null | head -1)" ] && break
+    sleep 5
+  done
+  shot "stress-round-$round"
+  note "round $round: $(grep "Music folder sorted:" "$LOG" | tail -1 | sed 's/.*sorted: //'); $(( i * 5 )) s"
   health "sort everything back out (round $round)"
 done
 (cd "$M" && find . -type f | sort) > "$OUT/music-after-stress.txt"

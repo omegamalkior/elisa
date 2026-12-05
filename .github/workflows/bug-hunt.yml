@@ -51,7 +51,7 @@ jobs:
           useradd -m deck; chown -R deck "$GITHUB_WORKSPACE"
           runuser -u deck -- env OUT=$GITHUB_WORKSPACE/results/import bash ci/bughunt/import-hostile.sh || true
       - name: The app with a big messy library
-        timeout-minutes: 120
+        timeout-minutes: 180
         run: |
           install -d -o deck -m 700 /tmp/xdg-deck
           runuser -u deck -- env HOME=/home/deck USER=deck XDG_RUNTIME_DIR=/tmp/xdg-deck OUT=$GITHUB_WORKSPACE/results/gui ELISA=/usr/bin/elisa BIG=3000 \

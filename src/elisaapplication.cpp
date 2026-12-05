@@ -1486,6 +1486,7 @@ void ElisaApplication::sortInBackground(const QList<std::pair<QString, QStringLi
     connect(watcher, &QFutureWatcher<MusicOrganizer::Result>::finished, this, [this, watcher] {
         const auto result = watcher->result();
         watcher->deleteLater();
+        qInfo() << "Music folder sorted:" << result.moved << "moved," << result.alreadyInPlace << "already in place," << result.failed << "failed";
         Q_EMIT musicSorted(result.moved, result.failed);
         if (result.moved > 0 && d->mMusicManager) {
             d->mMusicManager->scanCollection(MusicListenersManager::CollectionScan::Soft);
