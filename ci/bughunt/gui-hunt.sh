@@ -199,13 +199,15 @@ for round in 1 2 3 4 5; do
   health "move every folder into one, while Elisa watches (round $round)"
   click 880 154 2; click_text "Sort Music into" 5 || note "Sort menu entry not found"
   { click_dialog_button "Sort" || click 843 351; }
-  # done when the log says so and nothing is left in the pile (the "Done" message is brief)
+  # done when the music folder stops changing (untagged songs stay in the pile on purpose)
+  last=""; same=0
   for i in $(seq 1 120); do
-    [ "$(grep -c "Music folder sorted:" "$LOG")" -ge "$round" ] && [ -z "$(find "$M/Pile $round" -type f 2>/dev/null | head -1)" ] && break
-    sleep 5
+    now=$(cd "$M" && find . -type f | sort | md5sum)
+    [ "$now" = "$last" ] && same=$((same+1)) || same=0
+    [ $same -ge 3 ] && break; last=$now; sleep 5
   done
   shot "stress-round-$round"
-  note "round $round: $(grep "Music folder sorted:" "$LOG" | tail -1 | sed 's/.*sorted: //'); $(( i * 5 )) s"
+  note "round $round: $(find "$M/Pile $round" -type f 2>/dev/null | wc -l) files left in the pile (untagged), settled after $(( i * 5 )) s"
   health "sort everything back out (round $round)"
 done
 (cd "$M" && find . -type f | sort) > "$OUT/music-after-stress.txt"
