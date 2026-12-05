@@ -1,0 +1,83 @@
+name: Feature test (updater, Dolphin import, sort)
+
+on:
+  push:
+    branches: [feature-test]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  # the build run whose AppImage is tested (Dolphin and sort); the updater test uses real releases
+  ARTIFACT_RUN: "44695914500"
+  OLD_BUILD: "36"
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  updater:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q xvfb xdotool dbus-x11 python3-pil openbox ffmpeg tesseract-ocr libfuse2t64
+      - name: Old build updates itself
+        run: dbus-run-session -- bash ci/feature/test-updater.sh
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: results-updater, path: results }
+
+  sort:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools and the AppImage
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q xvfb xdotool dbus-x11 python3-pil openbox ffmpeg tesseract-ocr sqlite3 libfuse2t64
+          gh run download "$ARTIFACT_RUN" -R "$GITHUB_REPOSITORY" -n appimage -D dist
+          chmod +x dist/*.AppImage
+      - name: Sort an existing library
+        run: APP=$(ls $PWD/dist/*.AppImage) dbus-run-session -- bash ci/feature/test-sort.sh
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: results-sort, path: results }
+
+  dolphin:
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    steps:
+      - name: Tools (KDE Plasma 6 Dolphin, like SteamOS desktop mode)
+        run: |
+          pacman -Syu --noconfirm --needed git github-cli dolphin breeze plasma-integration kio-extras xorg-server-xvfb xdotool openbox \
+            ffmpeg python-pillow tesseract tesseract-data-eng libarchive glib2 dbus ttf-dejavu noto-fonts
+          useradd -m deck
+      - uses: actions/checkout@v4
+      - name: The AppImage
+        run: |
+          git config --global --add safe.directory "$PWD"
+          gh run download "$ARTIFACT_RUN" -R "$GITHUB_REPOSITORY" -n appimage -D /opt/dist
+          chmod +x /opt/dist/*.AppImage
+          cd /opt && /opt/dist/*.AppImage --appimage-extract >/dev/null && ls /opt/squashfs-root
+          chown -R deck "$GITHUB_WORKSPACE" /opt/squashfs-root
+      - name: Import from Dolphin's right-click menu
+        run: |
+          install -d -o deck -m 700 /tmp/xdg-deck
+          runuser -u deck -- env HOME=/home/deck USER=deck XDG_RUNTIME_DIR=/tmp/xdg-deck APP=/opt/squashfs-root/AppRun OUT=$GITHUB_WORKSPACE/results \
+            dbus-run-session -- bash ci/feature/test-dolphin.sh
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: results-dolphin, path: results }
+
+  verdict:
+    needs: [updater, sort, dolphin]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+      - run: |
+          cat results-*/checks.txt
+          ! grep -h "^FAIL" results-*/checks.txt
