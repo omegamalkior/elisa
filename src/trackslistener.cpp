@@ -10,9 +10,16 @@
 #include "filescanner.h"
 #include "filewriter.h"
 
+#ifdef ELISA_ARTIST_MATCHING
+#include "artistqueueaudio.h"
+#include <QFutureWatcher>
+#include <QtConcurrentRun>
+#endif
+
 #include <QSet>
 #include <QList>
 
+#include <utility>
 #include <array>
 #include <algorithm>
 
@@ -29,6 +36,10 @@ public:
     QList<QUrl> mTracksByFileNameSet;
 
     DatabaseInterface *mDatabase = nullptr;
+#ifdef ELISA_ARTIST_MATCHING
+    QHash<qulonglong, std::shared_ptr<std::atomic_bool>> pending;
+    quint64 changes = 0;
+#endif
 
     FileScanner mFileScanner;
 
@@ -41,10 +52,19 @@ TracksListener::TracksListener(DatabaseInterface *database, QObject *parent) : Q
 }
 
 TracksListener::~TracksListener()
-= default;
+{
+#ifdef ELISA_ARTIST_MATCHING
+    for (const auto &stop : std::as_const(d->pending)) {
+        stop->store(true);
+    }
+#endif
+}
 
 void TracksListener::tracksAdded(const ListTrackDataType &allTracks)
 {
+#ifdef ELISA_ARTIST_MATCHING
+    ++d->changes;
+#endif
     for (const auto &oneTrack : allTracks) {
         if (d->mTracksByIdSet.contains(oneTrack.databaseId())) {
             Q_EMIT trackHasChanged(oneTrack);
@@ -90,6 +110,9 @@ void TracksListener::tracksAdded(const ListTrackDataType &allTracks)
 
 void TracksListener::trackRemoved(qulonglong id)
 {
+#ifdef ELISA_ARTIST_MATCHING
+    ++d->changes;
+#endif
     if (d->mTracksByIdSet.contains(id)) {
         Q_EMIT trackHasBeenRemoved(id);
     }
@@ -97,6 +120,9 @@ void TracksListener::trackRemoved(qulonglong id)
 
 void TracksListener::trackModified(const TrackDataType &modifiedTrack)
 {
+#ifdef ELISA_ARTIST_MATCHING
+    ++d->changes;
+#endif
     if (d->mTracksByIdSet.contains(modifiedTrack.databaseId())) {
         Q_EMIT trackHasChanged(modifiedTrack);
     }
@@ -279,6 +305,75 @@ void TracksListener::newUrlInList(const QUrl &entryUrl, ElisaUtils::PlayListEntr
     case ElisaUtils::PlayList:
         break;
     }
+}
+
+void TracksListener::artistSelectionCancelled(qulonglong token)
+{
+#ifdef ELISA_ARTIST_MATCHING
+    if (const auto stop = d->pending.take(token)) {
+        stop->store(true);
+    }
+#else
+    Q_UNUSED(token)
+#endif
+}
+
+void TracksListener::artistSelectionRequested(qulonglong token, const QString &title, const QList<qulonglong> &orderedIds, bool trackRows)
+{
+    // Read Qt SQL objects only on the database thread. The toolbar supplies
+    // displayed album or track IDs in view order. An artist card uses the artist query.
+    const auto load = [this, orderedIds, trackRows, title]() {
+        if (orderedIds.isEmpty()) {
+            return d->mDatabase->tracksDataFromAuthor(title);
+        }
+        ListTrackDataType ordered;
+        for (const auto id : orderedIds) {
+            if (trackRows) {
+                const auto track = d->mDatabase->trackDataFromDatabaseId(id);
+                if (!track.isEmpty()) {
+                    ordered.append(track);
+                }
+            } else {
+                ordered.append(d->mDatabase->albumData(id));
+            }
+        }
+        return ordered;
+    };
+    const auto publish = [this, token, title](const ListTrackDataType &tracks) {
+        for (const auto &track : tracks) {
+            d->mTracksByIdSet.insert(track.databaseId());
+        }
+        Q_EMIT tracksListAdded(token, title, ElisaUtils::Container, tracks);
+    };
+    const auto tracks = load();
+#ifdef ELISA_ARTIST_MATCHING
+    if (tracks.size() > 1) {
+        auto *watcher = new QFutureWatcher<ListTrackDataType>(this);
+        const auto stop = std::make_shared<std::atomic_bool>(false);
+        d->pending.insert(token, stop);
+        const auto revision = d->changes;
+        connect(watcher, &QFutureWatcher<ListTrackDataType>::finished, this,
+                [this, token, watcher, revision, publish, load, tracks]() {
+            watcher->deleteLater();
+            if (!d->pending.remove(token)) {
+                return;
+            }
+            if (revision != d->changes) {
+                const auto current = load();
+                if (current != tracks) {
+                    publish(current); // Never reinsert removed files or trust stale tags.
+                    return;
+                }
+            }
+            publish(watcher->result());
+        });
+        watcher->setFuture(QtConcurrent::run([tracks, stop] {
+            return ArtistQueue::select(tracks, *stop);
+        }));
+        return;
+    }
+#endif
+    publish(tracks);
 }
 
 void TracksListener::newArtistInList(qulonglong newDatabaseId, const QString &artist)

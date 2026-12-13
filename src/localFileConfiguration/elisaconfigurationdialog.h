@@ -83,6 +83,8 @@ class ELISALIB_EXPORT ElisaConfigurationDialog : public QObject
                WRITE setUseFavoriteStyleRatings
                NOTIFY useFavoriteStyleRatingsChanged)
 
+    Q_PROPERTY(bool artistMatchingAvailable READ artistMatchingAvailable CONSTANT)
+    Q_PROPERTY(bool matchArtistRecordings READ matchArtistRecordings WRITE setMatchArtistRecordings NOTIFY matchArtistRecordingsChanged)
     Q_PROPERTY(bool useAlbumArtistInArtistsView
                READ useAlbumArtistInArtistsView
                WRITE setUseAlbumArtistInArtistsView
@@ -169,6 +171,9 @@ public:
         return mUseFavoriteStyleRatings;
     }
 
+    [[nodiscard]] bool artistMatchingAvailable() const;
+    [[nodiscard]] bool matchArtistRecordings() const { return mMatchArtistRecordings; }
+
     [[nodiscard]] bool useAlbumArtistInArtistsView() const
     {
         return mUseAlbumArtistInArtistsView;
@@ -213,6 +218,7 @@ Q_SIGNALS:
 
     void useFavoriteStyleRatingsChanged();
 
+    void matchArtistRecordingsChanged();
     void useAlbumArtistInArtistsViewChanged();
 
     void checkForUpdatesAtStartupChanged();
@@ -247,6 +253,7 @@ public Q_SLOTS:
 
     void setUseFavoriteStyleRatings(bool useFavoriteStyleRatings);
 
+    void setMatchArtistRecordings(bool enabled);
     void setUseAlbumArtistInArtistsView(bool useAlbumArtistInArtistsView);
 
     void setCheckForUpdatesAtStartup(bool checkForUpdatesAtStartup);
@@ -281,6 +288,7 @@ private:
 
     bool mUseFavoriteStyleRatings = false;
 
+    bool mMatchArtistRecordings = true;
     bool mUseAlbumArtistInArtistsView = false;
 
     bool mCheckForUpdatesAtStartup = true;

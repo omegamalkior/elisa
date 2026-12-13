@@ -20,6 +20,14 @@
 #include <QSqlError>
 
 #include <QFile>
+#include <QFileInfo>
+#include <QDataStream>
+#include <QCryptographicHash>
+#ifdef ELISA_ARTIST_MATCHING
+#include <fileref.h>
+#include <tfile.h>
+#include <tpropertymap.h>
+#endif
 #include <QMutex>
 #include <QVariant>
 #include <QAtomicInt>
@@ -35,6 +43,59 @@
 using namespace Qt::Literals::StringLiterals;
 
 namespace {
+
+// AlbumPath is a database grouping key. Keep FileName untouched so playback,
+// rescans and deletion still refer to the real file, including its CD folder.
+QString albumGroupingPath(const DataTypes::TrackDataType &track, const QString &directory)
+{
+    const auto url = track.resourceURI();
+    if (!url.isLocalFile() || !url.host().isEmpty() || track.discNumber() <= 0
+        || track.trackNumber() <= 0 || track.album().trimmed().isEmpty()) {
+        return directory;
+    }
+    const auto artist = track.albumArtist().trimmed().isEmpty() ? track.artist() : track.albumArtist();
+    if (artist.trimmed().isEmpty()) {
+        return directory;
+    }
+    const auto path = url.toLocalFile();
+    const auto folder = path.lastIndexOf(u'/');
+    const auto parent = path.lastIndexOf(u'/', folder - 1);
+    if (parent <= 0 || path.mid(parent + 1, folder - parent - 1).compare(
+            u"CD"_s + QString::number(track.discNumber()), Qt::CaseInsensitive) != 0) {
+        return directory;
+    }
+
+    // A separate key space avoids absorbing tracks directly in the parent.
+    // Scope the set to this edition directory and effective artist. Retain
+    // release-specific metadata when available, never the broader release group.
+    QByteArray identity;
+    QDataStream fields(&identity, QIODevice::WriteOnly);
+    fields.setVersion(QDataStream::Qt_6_0);
+    fields << artist << track.album();
+#ifdef ELISA_ARTIST_MATCHING
+    const auto fileName = QFile::encodeName(path);
+    const QFileInfo info(path);
+    if (!info.isFile() || !info.isReadable()) {
+        return directory;
+    }
+    TagLib::FileRef file(fileName.constData(), false);
+    if (file.isNull() || !file.file()->isValid()) {
+        return directory;
+    }
+    const auto tags = file.file()->properties();
+    for (const char *field : {"MUSICBRAINZ_ALBUMID", "EDITION", "CATALOGNUMBER", "BARCODE"}) {
+        const TagLib::String key(field, TagLib::String::Latin1);
+        const auto values = tags.value(key);
+        if (values.size() > 1) {
+            return directory;
+        }
+        fields << (values.isEmpty() ? QString{} : QString::fromStdString(values.front().to8Bit(true)));
+    }
+#endif
+    return u"elisa-disc-set:"_s + path.left(parent + 1)
+        + QString::fromLatin1(QCryptographicHash::hash(identity, QCryptographicHash::Sha256).toHex());
+}
+
 
 // Builds the "album artists only" flavour of an artist query by swapping the
 // conditions that match a track by either its artist or its album artist with
@@ -4009,20 +4070,16 @@ album.`Title`,
 album.`ArtistName`, 
 album.`AlbumPath`, 
 album.`CoverFileName`, 
-(
-SELECT 
-COUNT(*) 
-FROM 
-`Tracks` tracks3 
-WHERE 
-tracks3.`AlbumTitle` = album.`Title` AND 
-(tracks3.`AlbumArtistName` = album.`ArtistName` OR 
-(tracks3.`AlbumArtistName` IS NULL AND 
-album.`ArtistName` IS NULL
-)
-) AND 
-tracks3.`AlbumPath` = album.`AlbumPath` 
-) as `TracksCount`, 
+COUNT(CASE WHEN tracks.`Priority` = 1 THEN 1 WHEN tracks.`Priority` = (
+    SELECT MIN(other.`Priority`) FROM `Tracks` other
+    WHERE other.`Title` = tracks.`Title`
+      AND other.`ArtistName` IS tracks.`ArtistName`
+      AND other.`AlbumTitle` = tracks.`AlbumTitle`
+      AND other.`AlbumArtistName` IS tracks.`AlbumArtistName`
+      AND other.`AlbumPath` = tracks.`AlbumPath`
+      AND other.`TrackNumber` IS tracks.`TrackNumber`
+      AND other.`DiscNumber` IS tracks.`DiscNumber`
+) THEN 1 END) as `TracksCount`,
 (
 SELECT 
 COUNT(DISTINCT tracks2.DiscNumber) <= 1 
@@ -4030,11 +4087,7 @@ FROM
 `Tracks` tracks2 
 WHERE 
 tracks2.`AlbumTitle` = album.`Title` AND 
-(tracks2.`AlbumArtistName` = album.`ArtistName` OR 
-(tracks2.`AlbumArtistName` IS NULL AND 
-album.`ArtistName` IS NULL
-)
-) AND 
+tracks2.`AlbumArtistName` IS album.`ArtistName` AND
 tracks2.`AlbumPath` = album.`AlbumPath` 
 ) as `IsSingleDiscAlbum`, 
 COUNT(DISTINCT tracks.`ArtistName`) as ArtistsCount, 
@@ -4048,24 +4101,14 @@ FROM
 WHERE 
 tracksCover.`HasEmbeddedCover` = 1 AND 
 tracksCover.`AlbumTitle` = album.`Title` AND 
-(tracksCover.`AlbumArtistName` = album.`ArtistName` OR 
-(tracksCover.`AlbumArtistName` IS NULL AND 
-album.`ArtistName` IS NULL 
-) 
-) AND 
+tracksCover.`AlbumArtistName` IS album.`ArtistName` AND
 tracksCover.`AlbumPath` = album.`AlbumPath` 
 ) as EmbeddedCover 
 FROM 
 `Albums` album LEFT JOIN 
 `Tracks` tracks ON 
 tracks.`AlbumTitle` = album.`Title` AND 
-(
-tracks.`AlbumArtistName` = album.`ArtistName` OR 
-(
-tracks.`AlbumArtistName` IS NULL AND 
-album.`ArtistName` IS NULL
-)
-) AND 
+tracks.`AlbumArtistName` IS album.`ArtistName` AND
 tracks.`AlbumPath` = album.`AlbumPath`
 LEFT JOIN 
 `Genre` genres ON tracks.`Genre` = genres.`Name` 
@@ -4125,11 +4168,7 @@ FROM
 `Tracks` tracks2 
 WHERE 
 tracks2.`AlbumTitle` = album.`Title` AND 
-(tracks2.`AlbumArtistName` = album.`ArtistName` OR 
-(tracks2.`AlbumArtistName` IS NULL AND 
-album.`ArtistName` IS NULL
-)
-) AND 
+tracks2.`AlbumArtistName` IS album.`ArtistName` AND
 tracks2.`AlbumPath` = album.`AlbumPath` 
 ) as `IsSingleDiscAlbum`, 
 ( 
@@ -4139,24 +4178,26 @@ FROM
 WHERE 
 tracksCover.`HasEmbeddedCover` = 1 AND 
 tracksCover.`AlbumTitle` = album.`Title` AND 
-(tracksCover.`AlbumArtistName` = album.`ArtistName` OR 
-(tracksCover.`AlbumArtistName` IS NULL AND 
-album.`ArtistName` IS NULL 
-) 
-) AND 
+tracksCover.`AlbumArtistName` IS album.`ArtistName` AND
 tracksCover.`AlbumPath` = album.`AlbumPath` 
-) as EmbeddedCover 
+) as EmbeddedCover,
+COUNT(CASE WHEN tracks.`Priority` = 1 THEN 1 WHEN tracks.`Priority` = (
+    SELECT MIN(other.`Priority`) FROM `Tracks` other
+    WHERE other.`Title` = tracks.`Title`
+      AND other.`ArtistName` IS tracks.`ArtistName`
+      AND other.`AlbumTitle` = tracks.`AlbumTitle`
+      AND other.`AlbumArtistName` IS tracks.`AlbumArtistName`
+      AND other.`AlbumPath` = tracks.`AlbumPath`
+      AND other.`TrackNumber` IS tracks.`TrackNumber`
+      AND other.`DiscNumber` IS tracks.`DiscNumber`
+) THEN 1 END) as `TracksCount`
 FROM 
 `Albums` album, 
 `Tracks` tracks LEFT JOIN 
 `Genre` genres ON tracks.`Genre` = genres.`Name` 
 WHERE 
 tracks.`AlbumTitle` = album.`Title` AND 
-(tracks.`AlbumArtistName` = album.`ArtistName` OR 
-(tracks.`AlbumArtistName` IS NULL AND 
-album.`ArtistName` IS NULL
-) 
-) AND 
+tracks.`AlbumArtistName` IS album.`ArtistName` AND
 tracks.`AlbumPath` = album.`AlbumPath` 
 GROUP BY album.`ID`, album.`Title`, album.`AlbumPath` 
 ORDER BY album.`Title` COLLATE NOCASE
@@ -4193,11 +4234,7 @@ FROM
 `Tracks` tracks2 
 WHERE 
 tracks2.`AlbumTitle` = album.`Title` AND 
-(tracks2.`AlbumArtistName` = album.`ArtistName` OR 
-(tracks2.`AlbumArtistName` IS NULL AND 
-album.`ArtistName` IS NULL
-)
-) AND 
+tracks2.`AlbumArtistName` IS album.`ArtistName` AND
 tracks2.`AlbumPath` = album.`AlbumPath` 
 ) as `IsSingleDiscAlbum`, 
 ( 
@@ -4207,11 +4244,7 @@ FROM
 WHERE 
 tracksCover.`HasEmbeddedCover` = 1 AND 
 tracksCover.`AlbumTitle` = album.`Title` AND 
-(tracksCover.`AlbumArtistName` = album.`ArtistName` OR 
-(tracksCover.`AlbumArtistName` IS NULL AND 
-album.`ArtistName` IS NULL 
-) 
-) AND 
+tracksCover.`AlbumArtistName` IS album.`ArtistName` AND
 tracksCover.`AlbumPath` = album.`AlbumPath` 
 ) as EmbeddedCover, 
 ( 
@@ -4219,8 +4252,10 @@ SELECT COUNT(tracksCount.`ID`)
 FROM 
 `Tracks` tracksCount 
 WHERE 
-tracksCount.`Genre` = genres.`Name` AND 
+tracksCount.`Genre` = :genreFilter AND
 tracksCount.`AlbumTitle` = album.`Title` AND 
+tracksCount.`AlbumPath` = album.`AlbumPath` AND
+tracksCount.`AlbumArtistName` IS album.`ArtistName` AND
 (tracksCount.`AlbumArtistName` = :artistFilter OR 
 (tracksCount.`ArtistName` = :artistFilter 
 ) 
@@ -4231,10 +4266,13 @@ MIN(`Priority`)
 FROM 
 `Tracks` tracks2 
 WHERE 
+tracksCount.`AlbumTitle` IS tracks2.`AlbumTitle` AND
+tracksCount.`TrackNumber` IS tracks2.`TrackNumber` AND
+tracksCount.`DiscNumber` IS tracks2.`DiscNumber` AND
 tracksCount.`Title` = tracks2.`Title` AND 
-(tracksCount.`ArtistName` IS NULL OR tracksCount.`ArtistName` = tracks2.`ArtistName`) AND 
-(tracksCount.`AlbumArtistName` IS NULL OR tracksCount.`AlbumArtistName` = tracks2.`AlbumArtistName`) AND 
-(tracksCount.`AlbumPath` IS NULL OR tracksCount.`AlbumPath` = tracks2.`AlbumPath`) 
+tracksCount.`ArtistName` IS tracks2.`ArtistName` AND
+tracksCount.`AlbumArtistName` IS tracks2.`AlbumArtistName` AND
+tracksCount.`AlbumPath` IS tracks2.`AlbumPath`
 ) 
 ) as TracksCount 
 FROM 
@@ -4255,22 +4293,15 @@ album.`Title` IN (
   WHERE tracksOfArtist.`ArtistName` = :artistFilter OR tracksOfArtist.`AlbumArtistName` = :artistFilter 
 ) AND 
 EXISTS (
-  SELECT tracks2.`Genre` 
-  FROM 
-  `Tracks` tracks2, 
-  `Genre` genre2 
-  WHERE 
-  tracks2.`AlbumTitle` = album.`Title` AND 
-  (tracks2.`AlbumArtistName` = album.`ArtistName` OR 
-   (tracks2.`AlbumArtistName` IS NULL AND 
-    album.`ArtistName` IS NULL
-   )
-  ) AND 
-  tracks2.`Genre` = genre2.`Name` AND 
-  genre2.`Name` = :genreFilter AND 
+  SELECT 1 FROM `Tracks` tracks2
+  WHERE tracks2.`AlbumTitle` = album.`Title` AND
+  tracks2.`AlbumPath` = album.`AlbumPath` AND
+  tracks2.`AlbumArtistName` IS album.`ArtistName` AND
+  tracks2.`Genre` = :genreFilter AND
   (tracks2.`ArtistName` = :artistFilter OR tracks2.`AlbumArtistName` = :artistFilter) 
 ) 
 GROUP BY album.`ID`, album.`Title`, album.`AlbumPath` 
+HAVING TracksCount > 0
 ORDER BY album.`Title` COLLATE NOCASE
 )"_s;
 
@@ -4321,11 +4352,7 @@ FROM
 `Tracks` tracks2 
 WHERE 
 tracks2.`AlbumTitle` = album.`Title` AND 
-(tracks2.`AlbumArtistName` = album.`ArtistName` OR 
-(tracks2.`AlbumArtistName` IS NULL AND 
-album.`ArtistName` IS NULL
-)
-) AND 
+tracks2.`AlbumArtistName` IS album.`ArtistName` AND
 tracks2.`AlbumPath` = album.`AlbumPath` 
 ) as `IsSingleDiscAlbum`, 
 ( 
@@ -4335,11 +4362,7 @@ FROM
 WHERE 
 tracksCover.`HasEmbeddedCover` = 1 AND 
 tracksCover.`AlbumTitle` = album.`Title` AND 
-(tracksCover.`AlbumArtistName` = album.`ArtistName` OR 
-(tracksCover.`AlbumArtistName` IS NULL AND 
-album.`ArtistName` IS NULL 
-) 
-) AND 
+tracksCover.`AlbumArtistName` IS album.`ArtistName` AND
 tracksCover.`AlbumPath` = album.`AlbumPath` 
 ) as EmbeddedCover, 
 ( 
@@ -4348,6 +4371,8 @@ FROM
 `Tracks` tracksCount 
 WHERE 
 tracksCount.`AlbumTitle` = album.`Title` AND 
+tracksCount.`AlbumPath` = album.`AlbumPath` AND
+tracksCount.`AlbumArtistName` IS album.`ArtistName` AND
 (tracksCount.`AlbumArtistName` = :artistFilter OR 
 (tracksCount.`ArtistName` = :artistFilter 
 ) 
@@ -4358,10 +4383,13 @@ MIN(`Priority`)
 FROM 
 `Tracks` tracks2 
 WHERE 
+tracksCount.`AlbumTitle` IS tracks2.`AlbumTitle` AND
+tracksCount.`TrackNumber` IS tracks2.`TrackNumber` AND
+tracksCount.`DiscNumber` IS tracks2.`DiscNumber` AND
 tracksCount.`Title` = tracks2.`Title` AND 
-(tracksCount.`ArtistName` IS NULL OR tracksCount.`ArtistName` = tracks2.`ArtistName`) AND 
-(tracksCount.`AlbumArtistName` IS NULL OR tracksCount.`AlbumArtistName` = tracks2.`AlbumArtistName`) AND 
-(tracksCount.`AlbumPath` IS NULL OR tracksCount.`AlbumPath` = tracks2.`AlbumPath`) 
+tracksCount.`ArtistName` IS tracks2.`ArtistName` AND
+tracksCount.`AlbumArtistName` IS tracks2.`AlbumArtistName` AND
+tracksCount.`AlbumPath` IS tracks2.`AlbumPath`
 ) 
 ) as TracksCount 
 FROM 
@@ -4387,13 +4415,8 @@ EXISTS (
   `Tracks` tracks2 
   WHERE 
   tracks2.`AlbumTitle` = album.`Title` AND 
-  ( 
-    tracks2.`AlbumArtistName` = album.`ArtistName` OR 
-    ( 
-      tracks2.`AlbumArtistName` IS NULL AND 
-      album.`ArtistName` IS NULL 
-    )
-  ) AND 
+  tracks2.`AlbumPath` = album.`AlbumPath` AND
+  tracks2.`AlbumArtistName` IS album.`ArtistName` AND
   (tracks2.`ArtistName` = :artistFilter OR tracks2.`AlbumArtistName` = :artistFilter) 
 ) 
 GROUP BY album.`ID`, album.`Title`, album.`AlbumPath` 
@@ -4540,10 +4563,13 @@ MIN(`Priority`)
 FROM 
 `Tracks` tracks2 
 WHERE 
+tracksCount.`AlbumTitle` IS tracks2.`AlbumTitle` AND
+tracksCount.`TrackNumber` IS tracks2.`TrackNumber` AND
+tracksCount.`DiscNumber` IS tracks2.`DiscNumber` AND
 tracksCount.`Title` = tracks2.`Title` AND 
-(tracksCount.`ArtistName` IS NULL OR tracksCount.`ArtistName` = tracks2.`ArtistName`) AND 
-(tracksCount.`AlbumArtistName` IS NULL OR tracksCount.`AlbumArtistName` = tracks2.`AlbumArtistName`) AND 
-(tracksCount.`AlbumPath` IS NULL OR tracksCount.`AlbumPath` = tracks2.`AlbumPath`) 
+tracksCount.`ArtistName` IS tracks2.`ArtistName` AND
+tracksCount.`AlbumArtistName` IS tracks2.`AlbumArtistName` AND
+tracksCount.`AlbumPath` IS tracks2.`AlbumPath`
 ) 
 ) as TracksCount 
 FROM `Artists` artists  LEFT JOIN 
@@ -4775,11 +4801,13 @@ tracks.`Priority` = (
      FROM 
      `Tracks` tracks2 
      WHERE 
+     tracks.`TrackNumber` IS tracks2.`TrackNumber` AND
+     tracks.`DiscNumber` IS tracks2.`DiscNumber` AND
      tracks.`Title` = tracks2.`Title` AND 
-     (tracks.`ArtistName` IS NULL OR tracks.`ArtistName` = tracks2.`ArtistName`) AND 
-     (tracks.`AlbumTitle` IS NULL OR tracks.`AlbumTitle` = tracks2.`AlbumTitle`) AND 
-     (tracks.`AlbumArtistName` IS NULL OR tracks.`AlbumArtistName` = tracks2.`AlbumArtistName`) AND 
-     (tracks.`AlbumPath` IS NULL OR tracks.`AlbumPath` = tracks2.`AlbumPath`)
+     tracks.`ArtistName` IS tracks2.`ArtistName` AND
+     tracks.`AlbumTitle` IS tracks2.`AlbumTitle` AND
+     tracks.`AlbumArtistName` IS tracks2.`AlbumArtistName` AND
+     tracks.`AlbumPath` IS tracks2.`AlbumPath`
 )
 
 )"_s;
@@ -4934,11 +4962,13 @@ tracks.`Priority` = (
      FROM 
      `Tracks` tracks2 
      WHERE 
+     tracks.`TrackNumber` IS tracks2.`TrackNumber` AND
+     tracks.`DiscNumber` IS tracks2.`DiscNumber` AND
      tracks.`Title` = tracks2.`Title` AND 
-     (tracks.`ArtistName` IS NULL OR tracks.`ArtistName` = tracks2.`ArtistName`) AND 
-     (tracks.`AlbumTitle` IS NULL OR tracks.`AlbumTitle` = tracks2.`AlbumTitle`) AND 
-     (tracks.`AlbumArtistName` IS NULL OR tracks.`AlbumArtistName` = tracks2.`AlbumArtistName`) AND 
-     (tracks.`AlbumPath` IS NULL OR tracks.`AlbumPath` = tracks2.`AlbumPath`)
+     tracks.`ArtistName` IS tracks2.`ArtistName` AND
+     tracks.`AlbumTitle` IS tracks2.`AlbumTitle` AND
+     tracks.`AlbumArtistName` IS tracks2.`AlbumArtistName` AND
+     tracks.`AlbumPath` IS tracks2.`AlbumPath`
 )
 ORDER BY tracksMapping.`LastPlayDate` DESC 
 LIMIT :maximumResults
@@ -5072,11 +5102,13 @@ tracks.`Priority` = (
      FROM 
      `Tracks` tracks2 
      WHERE 
+     tracks.`TrackNumber` IS tracks2.`TrackNumber` AND
+     tracks.`DiscNumber` IS tracks2.`DiscNumber` AND
      tracks.`Title` = tracks2.`Title` AND 
-     (tracks.`ArtistName` IS NULL OR tracks.`ArtistName` = tracks2.`ArtistName`) AND 
-     (tracks.`AlbumTitle` IS NULL OR tracks.`AlbumTitle` = tracks2.`AlbumTitle`) AND 
-     (tracks.`AlbumArtistName` IS NULL OR tracks.`AlbumArtistName` = tracks2.`AlbumArtistName`) AND 
-     (tracks.`AlbumPath` IS NULL OR tracks.`AlbumPath` = tracks2.`AlbumPath`)
+     tracks.`ArtistName` IS tracks2.`ArtistName` AND
+     tracks.`AlbumTitle` IS tracks2.`AlbumTitle` AND
+     tracks.`AlbumArtistName` IS tracks2.`AlbumArtistName` AND
+     tracks.`AlbumPath` IS tracks2.`AlbumPath`
 )
 ORDER BY tracksMapping.`ImportDate` DESC 
 LIMIT :maximumResults
@@ -5205,11 +5237,13 @@ tracks.`Priority` = (
      FROM 
      `Tracks` tracks2 
      WHERE 
+     tracks.`TrackNumber` IS tracks2.`TrackNumber` AND
+     tracks.`DiscNumber` IS tracks2.`DiscNumber` AND
      tracks.`Title` = tracks2.`Title` AND 
-     (tracks.`ArtistName` IS NULL OR tracks.`ArtistName` = tracks2.`ArtistName`) AND 
-     (tracks.`AlbumTitle` IS NULL OR tracks.`AlbumTitle` = tracks2.`AlbumTitle`) AND 
-     (tracks.`AlbumArtistName` IS NULL OR tracks.`AlbumArtistName` = tracks2.`AlbumArtistName`) AND 
-     (tracks.`AlbumPath` IS NULL OR tracks.`AlbumPath` = tracks2.`AlbumPath`)
+     tracks.`ArtistName` IS tracks2.`ArtistName` AND
+     tracks.`AlbumTitle` IS tracks2.`AlbumTitle` AND
+     tracks.`AlbumArtistName` IS tracks2.`AlbumArtistName` AND
+     tracks.`AlbumPath` IS tracks2.`AlbumPath`
 )
 ORDER BY tracksMapping.`PlayCounter` DESC 
 LIMIT :maximumResults
@@ -5542,11 +5576,7 @@ FROM
 `Tracks` tracksFromAlbum1 
 WHERE 
 tracksFromAlbum1.`AlbumTitle` = album.`Title` AND 
-(tracksFromAlbum1.`AlbumArtistName` = album.`ArtistName` OR 
-(tracksFromAlbum1.`AlbumArtistName` IS NULL AND 
-album.`ArtistName` IS NULL 
-) 
-) AND 
+tracksFromAlbum1.`AlbumArtistName` IS album.`ArtistName` AND
 tracksFromAlbum1.`AlbumPath` = album.`AlbumPath` 
 ) AS ArtistsCount, 
 ( 
@@ -5556,11 +5586,7 @@ FROM
 `Tracks` tracksFromAlbum2 
 WHERE 
 tracksFromAlbum2.`AlbumTitle` = album.`Title` AND 
-(tracksFromAlbum2.`AlbumArtistName` = album.`ArtistName` OR 
-(tracksFromAlbum2.`AlbumArtistName` IS NULL AND 
-album.`ArtistName` IS NULL 
-) 
-) AND 
+tracksFromAlbum2.`AlbumArtistName` IS album.`ArtistName` AND
 tracksFromAlbum2.`AlbumPath` = album.`AlbumPath` 
 ) AS AllArtists, 
 tracks.`AlbumArtistName`, 
@@ -5579,11 +5605,7 @@ FROM
 `Tracks` tracks2 
 WHERE 
 tracks2.`AlbumTitle` = album.`Title` AND 
-(tracks2.`AlbumArtistName` = album.`ArtistName` OR 
-(tracks2.`AlbumArtistName` IS NULL AND 
-album.`ArtistName` IS NULL
-)
-) AND 
+tracks2.`AlbumArtistName` IS album.`ArtistName` AND
 tracks2.`AlbumPath` = album.`AlbumPath` 
 ) as `IsSingleDiscAlbum`, 
 trackGenre.`Name`, 
@@ -5610,11 +5632,7 @@ tracksCover.`HasEmbeddedCover` = 1 AND
 tracksCover.`FileName` = tracks.`FileName` ) OR 
 ( 
 tracksCover.`AlbumTitle` = album.`Title` AND 
-(tracksCover.`AlbumArtistName` = album.`ArtistName` OR 
-(tracksCover.`AlbumArtistName` IS NULL AND 
-album.`ArtistName` IS NULL 
-) 
-) AND 
+tracksCover.`AlbumArtistName` IS album.`ArtistName` AND
 tracksCover.`AlbumPath` = album.`AlbumPath` 
 ) 
 ) 
@@ -5641,11 +5659,13 @@ tracks.`Priority` = (
      FROM 
      `Tracks` tracks2 
      WHERE 
+     tracks.`TrackNumber` IS tracks2.`TrackNumber` AND
+     tracks.`DiscNumber` IS tracks2.`DiscNumber` AND
      tracks.`Title` = tracks2.`Title` AND 
-     (tracks.`ArtistName` IS NULL OR tracks.`ArtistName` = tracks2.`ArtistName`) AND 
-     (tracks.`AlbumTitle` IS NULL OR tracks.`AlbumTitle` = tracks2.`AlbumTitle`) AND 
-     (tracks.`AlbumArtistName` IS NULL OR tracks.`AlbumArtistName` = tracks2.`AlbumArtistName`) AND 
-     (tracks.`AlbumPath` IS NULL OR tracks.`AlbumPath` = tracks2.`AlbumPath`)
+     tracks.`ArtistName` IS tracks2.`ArtistName` AND
+     tracks.`AlbumTitle` IS tracks2.`AlbumTitle` AND
+     tracks.`AlbumArtistName` IS tracks2.`AlbumArtistName` AND
+     tracks.`AlbumPath` IS tracks2.`AlbumPath`
 )
 ORDER BY (CASE WHEN IFNULL(tracks.`DiscNumber`, 0) < 1 THEN 1 ELSE tracks.`DiscNumber` END) ASC, 
 tracks.`TrackNumber` ASC
@@ -5685,11 +5705,13 @@ tracks.`Priority` = (
      FROM 
      `Tracks` tracks2 
      WHERE 
+     tracks.`TrackNumber` IS tracks2.`TrackNumber` AND
+     tracks.`DiscNumber` IS tracks2.`DiscNumber` AND
      tracks.`Title` = tracks2.`Title` AND 
-     (tracks.`ArtistName` IS NULL OR tracks.`ArtistName` = tracks2.`ArtistName`) AND 
-     (tracks.`AlbumTitle` IS NULL OR tracks.`AlbumTitle` = tracks2.`AlbumTitle`) AND 
-     (tracks.`AlbumArtistName` IS NULL OR tracks.`AlbumArtistName` = tracks2.`AlbumArtistName`) AND 
-     (tracks.`AlbumPath` IS NULL OR tracks.`AlbumPath` = tracks2.`AlbumPath`)
+     tracks.`ArtistName` IS tracks2.`ArtistName` AND
+     tracks.`AlbumTitle` IS tracks2.`AlbumTitle` AND
+     tracks.`AlbumArtistName` IS tracks2.`AlbumArtistName` AND
+     tracks.`AlbumPath` IS tracks2.`AlbumPath`
 )
 ORDER BY (CASE WHEN IFNULL(tracks.`DiscNumber`, 0) < 1 THEN 1 ELSE tracks.`DiscNumber` END) ASC, 
 tracks.`TrackNumber` ASC
@@ -6575,11 +6597,13 @@ tracks.`Priority` = (
      FROM 
      `Tracks` tracks2 
      WHERE 
+     tracks.`TrackNumber` IS tracks2.`TrackNumber` AND
+     tracks.`DiscNumber` IS tracks2.`DiscNumber` AND
      tracks.`Title` = tracks2.`Title` AND 
-     (tracks.`ArtistName` IS NULL OR tracks.`ArtistName` = tracks2.`ArtistName`) AND 
-     (tracks.`AlbumTitle` IS NULL OR tracks.`AlbumTitle` = tracks2.`AlbumTitle`) AND 
-     (tracks.`AlbumArtistName` IS NULL OR tracks.`AlbumArtistName` = tracks2.`AlbumArtistName`) AND 
-     (tracks.`AlbumPath` IS NULL OR tracks.`AlbumPath` = tracks2.`AlbumPath`)
+     tracks.`ArtistName` IS tracks2.`ArtistName` AND
+     tracks.`AlbumTitle` IS tracks2.`AlbumTitle` AND
+     tracks.`AlbumArtistName` IS tracks2.`AlbumArtistName` AND
+     tracks.`AlbumPath` IS tracks2.`AlbumPath`
 )
 
 )"_s;
@@ -7071,11 +7095,7 @@ FROM
 `Tracks` tracksFromAlbum1 
 WHERE 
 tracksFromAlbum1.`AlbumTitle` = album.`Title` AND 
-(tracksFromAlbum1.`AlbumArtistName` = album.`ArtistName` OR 
-(tracksFromAlbum1.`AlbumArtistName` IS NULL AND 
-album.`ArtistName` IS NULL 
-) 
-) AND 
+tracksFromAlbum1.`AlbumArtistName` IS album.`ArtistName` AND
 tracksFromAlbum1.`AlbumPath` = album.`AlbumPath` 
 ) AS ArtistsCount, 
 ( 
@@ -7085,11 +7105,7 @@ FROM
 `Tracks` tracksFromAlbum2 
 WHERE 
 tracksFromAlbum2.`AlbumTitle` = album.`Title` AND 
-(tracksFromAlbum2.`AlbumArtistName` = album.`ArtistName` OR 
-(tracksFromAlbum2.`AlbumArtistName` IS NULL AND 
-album.`ArtistName` IS NULL 
-) 
-) AND 
+tracksFromAlbum2.`AlbumArtistName` IS album.`ArtistName` AND
 tracksFromAlbum2.`AlbumPath` = album.`AlbumPath` 
 ) AS AllArtists, 
 tracks.`AlbumArtistName`, 
@@ -7108,11 +7124,7 @@ FROM
 `Tracks` tracks2 
 WHERE 
 tracks2.`AlbumTitle` = album.`Title` AND 
-(tracks2.`AlbumArtistName` = album.`ArtistName` OR 
-(tracks2.`AlbumArtistName` IS NULL AND 
-album.`ArtistName` IS NULL
-)
-) AND 
+tracks2.`AlbumArtistName` IS album.`ArtistName` AND
 tracks2.`AlbumPath` = album.`AlbumPath` 
 ) as `IsSingleDiscAlbum`, 
 trackGenre.`Name`, 
@@ -7139,11 +7151,7 @@ tracksCover.`HasEmbeddedCover` = 1 AND
 tracksCover.`FileName` = tracks.`FileName` ) OR 
 ( 
 tracksCover.`AlbumTitle` = album.`Title` AND 
-(tracksCover.`AlbumArtistName` = album.`ArtistName` OR 
-(tracksCover.`AlbumArtistName` IS NULL AND 
-album.`ArtistName` IS NULL 
-) 
-) AND 
+tracksCover.`AlbumArtistName` IS album.`ArtistName` AND
 tracksCover.`AlbumPath` = album.`AlbumPath` 
 ) 
 ) 
@@ -7169,14 +7177,18 @@ tracks.`Priority` = (
      FROM 
      `Tracks` tracks2 
      WHERE 
+     tracks.`TrackNumber` IS tracks2.`TrackNumber` AND
+     tracks.`DiscNumber` IS tracks2.`DiscNumber` AND
      tracks.`Title` = tracks2.`Title` AND 
-     (tracks.`ArtistName` IS NULL OR tracks.`ArtistName` = tracks2.`ArtistName`) AND 
-     (tracks.`AlbumTitle` IS NULL OR tracks.`AlbumTitle` = tracks2.`AlbumTitle`) AND 
-     (tracks.`AlbumArtistName` IS NULL OR tracks.`AlbumArtistName` = tracks2.`AlbumArtistName`) AND 
-     (tracks.`AlbumPath` IS NULL OR tracks.`AlbumPath` = tracks2.`AlbumPath`)
+     tracks.`ArtistName` IS tracks2.`ArtistName` AND
+     tracks.`AlbumTitle` IS tracks2.`AlbumTitle` AND
+     tracks.`AlbumArtistName` IS tracks2.`AlbumArtistName` AND
+     tracks.`AlbumPath` IS tracks2.`AlbumPath`
 )
 ORDER BY 
 album.`Title` ASC, 
+album.`AlbumPath` ASC,
+album.`ID` ASC,
 (CASE WHEN IFNULL(tracks.`DiscNumber`, 0) < 1 THEN 1 ELSE tracks.`DiscNumber` END) ASC, 
 tracks.`TrackNumber` ASC, 
 tracks.`Title` ASC
@@ -7321,11 +7333,13 @@ tracks.`Priority` = (
      FROM 
      `Tracks` tracks2 
      WHERE 
+     tracks.`TrackNumber` IS tracks2.`TrackNumber` AND
+     tracks.`DiscNumber` IS tracks2.`DiscNumber` AND
      tracks.`Title` = tracks2.`Title` AND 
-     (tracks.`ArtistName` IS NULL OR tracks.`ArtistName` = tracks2.`ArtistName`) AND 
-     (tracks.`AlbumTitle` IS NULL OR tracks.`AlbumTitle` = tracks2.`AlbumTitle`) AND 
-     (tracks.`AlbumArtistName` IS NULL OR tracks.`AlbumArtistName` = tracks2.`AlbumArtistName`) AND 
-     (tracks.`AlbumPath` IS NULL OR tracks.`AlbumPath` = tracks2.`AlbumPath`)
+     tracks.`ArtistName` IS tracks2.`ArtistName` AND
+     tracks.`AlbumTitle` IS tracks2.`AlbumTitle` AND
+     tracks.`AlbumArtistName` IS tracks2.`AlbumArtistName` AND
+     tracks.`AlbumPath` IS tracks2.`AlbumPath`
 )
 ORDER BY 
 album.`Title` ASC, 
@@ -7360,11 +7374,7 @@ FROM
 `Tracks` tracksFromAlbum1 
 WHERE 
 tracksFromAlbum1.`AlbumTitle` = album.`Title` AND 
-(tracksFromAlbum1.`AlbumArtistName` = album.`ArtistName` OR 
-(tracksFromAlbum1.`AlbumArtistName` IS NULL AND 
-album.`ArtistName` IS NULL 
-) 
-) AND 
+tracksFromAlbum1.`AlbumArtistName` IS album.`ArtistName` AND
 tracksFromAlbum1.`AlbumPath` = album.`AlbumPath` 
 ) AS ArtistsCount, 
 ( 
@@ -7374,11 +7384,7 @@ FROM
 `Tracks` tracksFromAlbum2 
 WHERE 
 tracksFromAlbum2.`AlbumTitle` = album.`Title` AND 
-(tracksFromAlbum2.`AlbumArtistName` = album.`ArtistName` OR 
-(tracksFromAlbum2.`AlbumArtistName` IS NULL AND 
-album.`ArtistName` IS NULL 
-) 
-) AND 
+tracksFromAlbum2.`AlbumArtistName` IS album.`ArtistName` AND
 tracksFromAlbum2.`AlbumPath` = album.`AlbumPath` 
 ) AS AllArtists, 
 tracks.`AlbumArtistName`, 
@@ -7397,11 +7403,7 @@ FROM
 `Tracks` tracks2 
 WHERE 
 tracks2.`AlbumTitle` = album.`Title` AND 
-(tracks2.`AlbumArtistName` = album.`ArtistName` OR 
-(tracks2.`AlbumArtistName` IS NULL AND 
-album.`ArtistName` IS NULL
-)
-) AND 
+tracks2.`AlbumArtistName` IS album.`ArtistName` AND
 tracks2.`AlbumPath` = album.`AlbumPath` 
 ) as `IsSingleDiscAlbum`, 
 trackGenre.`Name`, 
@@ -7428,11 +7430,7 @@ tracksCover.`HasEmbeddedCover` = 1 AND
 tracksCover.`FileName` = tracks.`FileName` ) OR 
 ( 
 tracksCover.`AlbumTitle` = album.`Title` AND 
-(tracksCover.`AlbumArtistName` = album.`ArtistName` OR 
-(tracksCover.`AlbumArtistName` IS NULL AND 
-album.`ArtistName` IS NULL 
-) 
-) AND 
+tracksCover.`AlbumArtistName` IS album.`ArtistName` AND
 tracksCover.`AlbumPath` = album.`AlbumPath` 
 ) 
 ) 
@@ -7459,14 +7457,18 @@ tracks.`Priority` = (
      FROM 
      `Tracks` tracks2 
      WHERE 
+     tracks.`TrackNumber` IS tracks2.`TrackNumber` AND
+     tracks.`DiscNumber` IS tracks2.`DiscNumber` AND
      tracks.`Title` = tracks2.`Title` AND 
-     (tracks.`ArtistName` IS NULL OR tracks.`ArtistName` = tracks2.`ArtistName`) AND 
-     (tracks.`AlbumTitle` IS NULL OR tracks.`AlbumTitle` = tracks2.`AlbumTitle`) AND 
-     (tracks.`AlbumArtistName` IS NULL OR tracks.`AlbumArtistName` = tracks2.`AlbumArtistName`) AND 
-     (tracks.`AlbumPath` IS NULL OR tracks.`AlbumPath` = tracks2.`AlbumPath`)
+     tracks.`ArtistName` IS tracks2.`ArtistName` AND
+     tracks.`AlbumTitle` IS tracks2.`AlbumTitle` AND
+     tracks.`AlbumArtistName` IS tracks2.`AlbumArtistName` AND
+     tracks.`AlbumPath` IS tracks2.`AlbumPath`
 )
 ORDER BY 
 album.`Title` ASC, 
+album.`AlbumPath` ASC,
+album.`ID` ASC,
 (CASE WHEN IFNULL(tracks.`DiscNumber`, 0) < 1 THEN 1 ELSE tracks.`DiscNumber` END) ASC, 
 tracks.`TrackNumber` ASC, 
 tracks.`Title` ASC
@@ -8311,7 +8313,7 @@ qulonglong DatabaseInterface::internalInsertTrack(const DataTypes::TrackDataType
             QUrl::RemovePassword | QUrl::RemovePort | QUrl::RemoveQuery |
             QUrl::RemoveScheme | QUrl::RemoveUserInfo;
 
-    const auto &trackPath = oneTrack.resourceURI().toString(currentOptions);
+    const auto trackPath = albumGroupingPath(oneTrack, oneTrack.resourceURI().toString(currentOptions));
     const auto trackTitle = !oneTrack.title().isEmpty() ? oneTrack.title() : oneTrack.resourceURI().fileName();
 
     auto albumCover = oneTrack.hasEmbeddedCover() ? QUrl{} : oneTrack.albumCover();
@@ -8327,7 +8329,7 @@ qulonglong DatabaseInterface::internalInsertTrack(const DataTypes::TrackDataType
         qCDebug(orgKdeElisaDatabase()) << "DatabaseInterface::internalInsertTrack" << existingTrackId << oldTrack;
         const auto oldAlbumId = oldTrack.albumId();
 
-        if (oldTrack.isSameTrack(oneTrack)) {
+        if (oldAlbumId == albumId && oldTrack.isSameTrack(oneTrack)) {
             return resultId;
         }
 
@@ -8598,11 +8600,6 @@ void DatabaseInterface::internalRemoveTracksList(const QList<QUrl> &removedTrack
 {
     QSet<qulonglong> modifiedAlbums;
 
-    QUrl::FormattingOptions currentOptions = QUrl::PreferLocalFile |
-            QUrl::RemoveAuthority | QUrl::RemoveFilename | QUrl::RemoveFragment |
-            QUrl::RemovePassword | QUrl::RemovePort | QUrl::RemoveQuery |
-            QUrl::RemoveScheme | QUrl::RemoveUserInfo;
-
     for (const auto &removedTrackFileName : removedTracks) {
         auto removedTrackId = internalTrackIdFromFileName(removedTrackFileName);
 
@@ -8612,8 +8609,8 @@ void DatabaseInterface::internalRemoveTracksList(const QList<QUrl> &removedTrack
 
         removeTrackInDatabase(removedTrackId);
 
-        const auto &trackPath = oneRemovedTrack.resourceURI().toString(currentOptions);
-        const auto &modifiedAlbumId = internalAlbumIdFromTitleAndArtist(oneRemovedTrack.album(), oneRemovedTrack.albumArtist(), trackPath);
+        // The stored id is edition-specific even after the file has disappeared.
+        const auto modifiedAlbumId = oneRemovedTrack.albumId();
 
         if (modifiedAlbumId) {
             recordModifiedAlbum(modifiedAlbumId);
@@ -8645,6 +8642,10 @@ void DatabaseInterface::internalRemoveTracksList(const QList<QUrl> &removedTrack
         d->mRemoveTracksMapping.finish();
     }
 
+    const QUrl::FormattingOptions currentOptions = QUrl::PreferLocalFile |
+            QUrl::RemoveAuthority | QUrl::RemoveFilename | QUrl::RemoveFragment |
+            QUrl::RemovePassword | QUrl::RemovePort | QUrl::RemoveQuery |
+            QUrl::RemoveScheme | QUrl::RemoveUserInfo;
     for (auto modifiedAlbumId : modifiedAlbums) {
         const auto &modifiedAlbumData = internalOneAlbumPartialData(modifiedAlbumId);
 
@@ -8652,7 +8653,7 @@ void DatabaseInterface::internalRemoveTracksList(const QList<QUrl> &removedTrack
 
         if (!modifiedAlbumData.isEmpty() && tracksCount) {
             const auto modifiedAlbum = internalOneAlbumData(modifiedAlbumId);
-            if (updateAlbumFromId(modifiedAlbumId, modifiedAlbum.at(0).albumCover(), modifiedAlbum.at(0), modifiedAlbum.at(0).resourceURI().toString(currentOptions))) {
+            if (updateAlbumFromId(modifiedAlbumId, modifiedAlbum.at(0).albumCover(), modifiedAlbum.at(0), albumGroupingPath(modifiedAlbum.at(0), modifiedAlbum.at(0).resourceURI().toString(currentOptions)))) {
                 for (const auto &oneTrack : modifiedAlbum) {
                     recordModifiedTrack(oneTrack.databaseId());
                 }

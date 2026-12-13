@@ -134,21 +134,35 @@ void AbstractMediaProxyModel::connectPlayList()
     }
 }
 
+DataTypes::EntryDataList AbstractMediaProxyModel::queueEntries(const QModelIndex &rootIndex, bool artistViewBatch)
+{
+    QReadLocker locker(&mDataLock);
+    DataTypes::EntryDataList entries;
+    const int count = rowCount(rootIndex);
+    entries.reserve(count);
+    for (int row = 0; row < count; ++row) {
+        const auto current = index(row, 0, rootIndex);
+        entries.push_back({data(current, DataTypes::FullDataRole).value<DataTypes::MusicDataType>(),
+                           data(current, Qt::DisplayRole).toString(), {}, artistViewBatch});
+    }
+    return entries;
+}
+
+void AbstractMediaProxyModel::playArtistView()
+{
+    // Reserve the queue on the model thread before a later clear or replace can
+    // overtake this click. TracksListener still performs audio matching asynchronously.
+    const auto entries = queueEntries({}, true);
+    Q_EMIT entriesToEnqueue(entries, ElisaUtils::ReplacePlayList, ElisaUtils::TriggerPlay);
+}
+
 QFuture<void> AbstractMediaProxyModel::genericEnqueueToPlayList(const QModelIndex &rootIndex,
-                                                       ElisaUtils::PlayListEnqueueMode enqueueMode,
-                                                       ElisaUtils::PlayListEnqueueTriggerPlay triggerPlay)
+                                                              ElisaUtils::PlayListEnqueueMode enqueueMode,
+                                                              ElisaUtils::PlayListEnqueueTriggerPlay triggerPlay)
 {
     return QtConcurrent::run(&mThreadPool, [=, this] () {
-        QReadLocker locker(&mDataLock);
-        auto allData = DataTypes::EntryDataList{};
-        allData.reserve(rowCount());
-        for (int rowIndex = 0, maxRowCount = rowCount(); rowIndex < maxRowCount; ++rowIndex) {
-            auto currentIndex = index(rowIndex, 0, rootIndex);
-
-            allData.push_back(DataTypes::EntryData{data(currentIndex, DataTypes::FullDataRole).value<DataTypes::MusicDataType>(),
-                                                   data(currentIndex, Qt::DisplayRole).toString(), {}});
-        }
-        Q_EMIT entriesToEnqueue(allData, enqueueMode, triggerPlay);
+        const auto entries = queueEntries(rootIndex, false);
+        Q_EMIT entriesToEnqueue(entries, enqueueMode, triggerPlay);
     });
 }
 

@@ -79,6 +79,7 @@ void ElisaConfigurationDialog::save()
     Elisa::ElisaConfiguration::setPlayAtStartup(mPlayAtStartup);
     Elisa::ElisaConfiguration::setScanAtStartup(mScanAtStartup);
     Elisa::ElisaConfiguration::setUseFavoriteStyleRatings(mUseFavoriteStyleRatings);
+    Elisa::ElisaConfiguration::setMatchArtistRecordings(mMatchArtistRecordings);
     Elisa::ElisaConfiguration::setUseAlbumArtistInArtistsView(mUseAlbumArtistInArtistsView);
     Elisa::ElisaConfiguration::setCheckForUpdatesAtStartup(mCheckForUpdatesAtStartup);
     Elisa::ElisaConfiguration::setCrossfadeSeconds(mCrossfadeSeconds);
@@ -267,6 +268,24 @@ void ElisaConfigurationDialog::setCheckForUpdatesAtStartup(bool checkForUpdatesA
     setDirty();
 }
 
+bool ElisaConfigurationDialog::artistMatchingAvailable() const
+{
+#ifdef ELISA_ARTIST_MATCHING
+    return true;
+#else
+    return false;
+#endif
+}
+
+void ElisaConfigurationDialog::setMatchArtistRecordings(bool enabled)
+{
+    if (enabled != mMatchArtistRecordings) {
+        mMatchArtistRecordings = enabled;
+        Q_EMIT matchArtistRecordingsChanged();
+        setDirty();
+    }
+}
+
 void ElisaConfigurationDialog::setUseAlbumArtistInArtistsView(bool useAlbumArtistInArtistsView)
 {
     if (mUseAlbumArtistInArtistsView == useAlbumArtistInArtistsView) {
@@ -307,6 +326,8 @@ void ElisaConfigurationDialog::configChanged()
     mUseFavoriteStyleRatings = Elisa::ElisaConfiguration::useFavoriteStyleRatings();
     Q_EMIT useFavoriteStyleRatingsChanged();
 
+    mMatchArtistRecordings = Elisa::ElisaConfiguration::matchArtistRecordings();
+    Q_EMIT matchArtistRecordingsChanged();
     mUseAlbumArtistInArtistsView = Elisa::ElisaConfiguration::useAlbumArtistInArtistsView();
     Q_EMIT useAlbumArtistInArtistsViewChanged();
 

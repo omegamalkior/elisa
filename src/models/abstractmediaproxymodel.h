@@ -73,6 +73,7 @@ public Q_SLOTS:
 
     void setPlayList(MediaPlayListProxyModel* playList);
 
+    void playArtistView();
     void enqueueAll(ElisaUtils::PlayListEnqueueMode enqueueMode, ElisaUtils::PlayListEnqueueTriggerPlay triggerPlay);
 
     void replaceAndPlayOfPlayListFromTrackUrl(const QModelIndex &rootIndex, const QUrl &switchTrackUrl);
@@ -130,6 +131,8 @@ protected:
 
 
 private:
+
+    DataTypes::EntryDataList queueEntries(const QModelIndex &rootIndex, bool artistViewBatch);
 
     QFuture<void> genericEnqueueToPlayList(const QModelIndex &rootIndex,
                                   ElisaUtils::PlayListEnqueueMode enqueueMode,

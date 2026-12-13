@@ -237,6 +237,22 @@ ColumnLayout {
             Kirigami.FormData.isSection: true
         }
 
+        QQC2.CheckBox {
+            visible: ElisaConfigurationDialog.artistMatchingAvailable
+            Kirigami.FormData.label: KI18n.i18nc("@title:group", "Artist Play All")
+            text: KI18n.i18nc("@option:check", "Keep the first identical recording")
+            checked: ElisaConfigurationDialog.matchArtistRecordings
+            onToggled: ElisaConfigurationDialog.matchArtistRecordings = checked
+        }
+        QQC2.Label {
+            visible: ElisaConfigurationDialog.artistMatchingAvailable
+            Layout.fillWidth: true
+            Layout.maximumWidth: Kirigami.Units.gridUnit * 20
+            text: KI18n.i18nc("@info:usagetip", "Compare matching local WAV and FLAC tracks. Different versions and uncertain matches stay in the queue. Playing an album still includes every track.")
+            wrapMode: Text.WordWrap
+            font: Kirigami.Theme.smallFont
+        }
+
         // the blacklist: albums and songs hidden with the right-click menu
         ColumnLayout {
             id: hiddenMusicList

@@ -426,6 +426,7 @@ public:
         MusicDataType musicData;
         QString title;
         QUrl url;
+        bool artistViewBatch = false;
 
         bool isValid() const
         {

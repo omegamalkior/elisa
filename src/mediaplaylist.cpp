@@ -16,11 +16,13 @@
 #include <QDebug>
 
 #include <algorithm>
+#include <atomic>
 
 class MediaPlayListPrivate
 {
 public:
 
+    qulonglong pendingArtist = 0;
     QList<MediaPlayListEntry> mData;
 
     QList<DataTypes::TrackDataType> mTrackData;
@@ -268,6 +270,14 @@ bool MediaPlayList::setData(const QModelIndex &index, const QVariant &value, int
 
 bool MediaPlayList::removeRows(int row, int count, const QModelIndex &parent)
 {
+    if (d->pendingArtist) {
+        for (int i = row; i < row + count; ++i) {
+            if (d->mData.at(i).mEntryType == ElisaUtils::Container && d->mData.at(i).mId == d->pendingArtist) {
+                Q_EMIT artistSelectionCancelled(std::exchange(d->pendingArtist, 0));
+                break;
+            }
+        }
+    }
     beginRemoveRows(parent, row, row + count - 1);
 
     for (int i = row, cpt = 0; cpt < count; ++i, ++cpt) {
@@ -429,8 +439,26 @@ void MediaPlayList::enqueueMultipleEntries(const DataTypes::EntryDataList &entri
     endInsertRows();
 }
 
+void MediaPlayList::requestArtistSelection(const QString &title, const QList<qulonglong> &orderedIds, bool trackRows)
+{
+    // Reserve the insertion point while the database and worker threads run.
+    // Each request gets a unique token, so a stale reply cannot replace a newer queue.
+    static std::atomic<qulonglong> nextToken{1};
+    const auto token = nextToken.fetch_add(1);
+    d->pendingArtist = token;
+    beginInsertRows({}, rowCount(), rowCount());
+    auto entry = MediaPlayListEntry{token, title, ElisaUtils::Container};
+    d->mData.push_back(entry);
+    d->mTrackData.push_back({});
+    endInsertRows();
+    Q_EMIT artistSelectionRequested(token, title, orderedIds, trackRows);
+}
+
 void MediaPlayList::clearPlayList()
 {
+    if (d->pendingArtist) {
+        Q_EMIT artistSelectionCancelled(std::exchange(d->pendingArtist, 0));
+    }
     if (d->mData.isEmpty()) {
         return;
     }
@@ -448,7 +476,7 @@ QVariantList MediaPlayList::getEntriesForRestore() const
     for (int trackIndex = 0; trackIndex < d->mData.size(); ++trackIndex) {
         QStringList oneData;
         const auto &oneEntry = d->mData[trackIndex];
-        if (oneEntry.mIsValid) {
+        if (oneEntry.mIsValid && oneEntry.mEntryType != ElisaUtils::Container) {
             const auto &oneTrack = d->mTrackData[trackIndex];
 
             oneData.push_back(QString::number(oneTrack.databaseId()));
@@ -483,6 +511,22 @@ void MediaPlayList::tracksListAdded(qulonglong newDatabaseId,
                                     ElisaUtils::PlayListEntryType databaseIdType,
                                     const ListTrackDataType &tracks)
 {
+    if (databaseIdType == ElisaUtils::Container) {
+        if (!d->pendingArtist || newDatabaseId != d->pendingArtist) {
+            return;
+        }
+        d->pendingArtist = 0;
+        if (tracks.isEmpty()) {
+            for (int i = 0; i < d->mData.size(); ++i) {
+                const auto &entry = d->mData.at(i);
+                if (entry.mEntryType == ElisaUtils::Container && entry.mId == newDatabaseId) {
+                    removeRows(i, 1, {});
+                    break;
+                }
+            }
+            return;
+        }
+    }
     if (tracks.isEmpty()) {
         qCDebug(orgKdeElisaPlayList()) << "MediaPlayList::tracksListAdded" << " empty tracks list";
         return;
@@ -525,6 +569,9 @@ void MediaPlayList::trackChanged(const TrackDataType &track)
     for (int i = 0; i < d->mData.size(); ++i) {
         auto &oneEntry = d->mData[i];
 
+        if (oneEntry.mEntryType == ElisaUtils::Container) {
+            continue;
+        }
         if (oneEntry.mEntryType != ElisaUtils::Artist && oneEntry.mIsValid) {
             if (oneEntry.mTrackUrl.toUrl().isValid() && track.resourceURI() != oneEntry.mTrackUrl.toUrl()) {
                 continue;
@@ -614,7 +661,7 @@ void MediaPlayList::trackRemoved(qulonglong trackId)
     // the playlist too, instead of staying there as a greyed-out entry
     for (int i = d->mData.size() - 1; i >= 0; --i) {
         const auto &oneEntry = d->mData.at(i);
-        if (oneEntry.mIsValid && oneEntry.mId == trackId) {
+        if (oneEntry.mIsValid && oneEntry.mEntryType != ElisaUtils::Container && oneEntry.mId == trackId) {
             removeRows(i, 1, {});
         }
     }

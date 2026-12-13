@@ -27,6 +27,21 @@ quick-sharun \
 
 echo 'PACKAGE_TYPE=appimage' >> ./AppDir/.env
 
+# Test the packaged decoder and library using the same loader as Elisa.
+for decoder in build/artist-decoders/*.so.*; do
+    cp -L --remove-destination "$decoder" AppDir/lib/
+done
+for check in artistQueueCheck artistQueueFlow; do
+    binary=$(find build -type f -name "$check" -print -quit)
+    test -x "$binary"
+    cp "$binary" "AppDir/shared/bin/$check"
+    ln AppDir/sharun "AppDir/bin/$check"
+    "AppDir/bin/$check"
+    if [ "$check" = artistQueueFlow ]; then
+        "AppDir/bin/$check" --discs --queued
+    fi
+    rm "AppDir/bin/$check" "AppDir/shared/bin/$check"
+done
 quick-sharun --make-appimage
 
 # quick check that the AppImage starts

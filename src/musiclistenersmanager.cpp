@@ -140,6 +140,8 @@ void MusicListenersManager::subscribeForTracks(MediaPlayList *client)
     connect(d->mTracksListener.get(), &TracksListener::trackHasChanged, client, &MediaPlayList::trackChanged);
     connect(d->mTracksListener.get(), &TracksListener::trackHasBeenRemoved, client, &MediaPlayList::trackRemoved);
     connect(d->mTracksListener.get(), &TracksListener::tracksListAdded, client, &MediaPlayList::tracksListAdded);
+    connect(client, &MediaPlayList::artistSelectionRequested, d->mTracksListener.get(), &TracksListener::artistSelectionRequested);
+    connect(client, &MediaPlayList::artistSelectionCancelled, d->mTracksListener.get(), &TracksListener::artistSelectionCancelled);
     connect(client, &MediaPlayList::newEntryInList, d->mTracksListener.get(), &TracksListener::newEntryInList);
     connect(client, &MediaPlayList::newUrlInList, d->mTracksListener.get(), &TracksListener::newUrlInList);
     connect(client, &MediaPlayList::newTrackByNameInList, d->mTracksListener.get(), &TracksListener::trackByNameInList);

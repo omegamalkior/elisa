@@ -114,6 +114,7 @@ public:
 
     bool moveRows(const QModelIndex &sourceParent, int sourceRow, int count, const QModelIndex &destinationParent, int destinationChild) override;
 
+    void requestArtistSelection(const QString &title, const QList<qulonglong> &orderedIds, bool trackRows = false);
     void clearPlayList();
 
     void enqueueRestoredEntries(const QVariantList &newEntries);
@@ -124,6 +125,8 @@ Q_SIGNALS:
 
     void newTrackByNameInList(const QVariant &title, const QVariant &artist, const QVariant &album, const QVariant &trackNumber, const QVariant &discNumber);
 
+    void artistSelectionRequested(qulonglong token, const QString &title, const QList<qulonglong> &orderedIds, bool trackRows);
+    void artistSelectionCancelled(qulonglong token);
     void newEntryInList(qulonglong newDatabaseId,
                         const QString &entryTitle,
                         ElisaUtils::PlayListEntryType databaseIdType);

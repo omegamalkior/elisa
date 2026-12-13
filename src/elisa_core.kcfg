@@ -83,6 +83,10 @@
   </entry>
   </group>
   <group name="Playlist">
+   <entry key="MatchArtistRecordings" type="Bool">
+    <label>Keep the first identical recording in artist Play All</label>
+    <default>true</default>
+   </entry>
    <entry key="AlwaysUseAbsolutePlaylistPaths" type="Bool" >
    <default>
      false
