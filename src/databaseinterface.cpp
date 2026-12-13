@@ -4062,6 +4062,14 @@ void DatabaseInterface::initDataQueries()
     }
 
     {
+        // Match the edition folder before checking the nullable album artist.
+        QSqlQuery indexQuery(d->mTracksDatabase);
+        if (!indexQuery.exec(u"CREATE INDEX IF NOT EXISTS AlbumsTitlePathIndex ON Albums(Title, AlbumPath, ArtistName)"_s)) {
+            qCWarning(orgKdeElisaDatabase) << "Cannot index album folders" << indexQuery.lastError();
+        }
+    }
+
+    {
         auto selectAlbumQueryText =
             uR"(
 SELECT 
@@ -4281,15 +4289,14 @@ FROM
 `Genre` genres ON tracks.`Genre` = genres.`Name` 
 WHERE 
 tracks.`AlbumTitle` = album.`Title` AND 
-(tracks.`AlbumArtistName` = album.`ArtistName` OR 
-(tracks.`AlbumArtistName` IS NULL AND 
-album.`ArtistName` IS NULL
-)
-) AND 
-tracks.`AlbumPath` = album.`AlbumPath` AND 
-album.`Title` IN (
-  SELECT tracksOfArtist.`AlbumTitle` 
-  FROM `Tracks` tracksOfArtist 
+tracks.`AlbumArtistName` IS album.`ArtistName` AND
+tracks.`AlbumPath` = album.`AlbumPath` AND
+album.`ID` IN (
+  SELECT matched.`ID`
+  FROM `Tracks` tracksOfArtist
+  JOIN `Albums` matched ON matched.`Title` = tracksOfArtist.`AlbumTitle`
+    AND matched.`AlbumPath` = tracksOfArtist.`AlbumPath`
+    AND matched.`ArtistName` IS tracksOfArtist.`AlbumArtistName`
   WHERE tracksOfArtist.`ArtistName` = :artistFilter OR tracksOfArtist.`AlbumArtistName` = :artistFilter 
 ) AND 
 EXISTS (
@@ -4398,15 +4405,14 @@ FROM
 `Genre` genres ON tracks.`Genre` = genres.`Name` 
 WHERE 
 tracks.`AlbumTitle` = album.`Title` AND 
-(tracks.`AlbumArtistName` = album.`ArtistName` OR 
-(tracks.`AlbumArtistName` IS NULL AND 
-album.`ArtistName` IS NULL
-)
-) AND 
-tracks.`AlbumPath` = album.`AlbumPath` AND 
-album.`Title` IN (
-  SELECT tracksOfArtist.`AlbumTitle` 
-  FROM `Tracks` tracksOfArtist 
+tracks.`AlbumArtistName` IS album.`ArtistName` AND
+tracks.`AlbumPath` = album.`AlbumPath` AND
+album.`ID` IN (
+  SELECT matched.`ID`
+  FROM `Tracks` tracksOfArtist
+  JOIN `Albums` matched ON matched.`Title` = tracksOfArtist.`AlbumTitle`
+    AND matched.`AlbumPath` = tracksOfArtist.`AlbumPath`
+    AND matched.`ArtistName` IS tracksOfArtist.`AlbumArtistName`
   WHERE tracksOfArtist.`ArtistName` = :artistFilter OR tracksOfArtist.`AlbumArtistName` = :artistFilter 
 ) AND 
 EXISTS (
@@ -6525,13 +6531,24 @@ trackData.`FileName` = track.`FileName`
     }
 
     {
+        // Let the normal scanner revisit legacy numbered folders whose files
+        // have not changed since the upgrade. Only the restored snapshot gets
+        // a stale timestamp. Keep history and the stored modification time intact.
         auto selectAllTrackFilesFromSourceQueryText =
             uR"(
-SELECT 
-tracksMapping.`FileName`, 
-tracksMapping.`FileModifiedTime` 
-FROM 
-`TracksData` tracksMapping
+SELECT
+tracksMapping.FileName,
+CASE WHEN tracksMapping.FileName IN (
+    SELECT t.FileName FROM Tracks t
+    WHERE t.AlbumPath GLOB '/*/[Cc][Dd][1-9]*/'
+      AND t.DiscNumber > 0 AND t.TrackNumber > 0
+      AND length(trim(t.AlbumTitle)) > 0
+      AND length(coalesce(nullif(trim(t.AlbumArtistName), ''), trim(t.ArtistName))) > 0
+      AND length(t.AlbumPath) > length('/CD' || t.DiscNumber || '/')
+      AND lower(t.AlbumPath) LIKE '%/cd' || t.DiscNumber || '/'
+) THEN '1970-01-01T00:00:00.000'
+ELSE tracksMapping.FileModifiedTime END
+FROM TracksData tracksMapping
 )"_s;
 
         auto result = prepareQuery(d->mSelectAllTrackFilesQuery, selectAllTrackFilesFromSourceQueryText);

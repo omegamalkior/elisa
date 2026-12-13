@@ -35,7 +35,7 @@ db.exec(`
     CREATE TABLE Albums(ID INTEGER PRIMARY KEY, Title, ArtistName, AlbumPath, CoverFileName,
                         UNIQUE(Title, ArtistName, AlbumPath));
     CREATE TABLE Tracks(ID INTEGER PRIMARY KEY, Title, ArtistName, AlbumArtistName, AlbumTitle,
-                        AlbumPath, Genre, FileName, Priority DEFAULT 1, Year, DiscNumber DEFAULT 1,
+                        AlbumPath, Genre, FileName, Priority DEFAULT 1, Year, DiscNumber INTEGER DEFAULT 1,
                         TrackNumber, Rating, HasEmbeddedCover, Duration, Composer, Lyricist,
                         Comment, Channels, BitRate, SampleRate);
     CREATE TABLE TracksData(FileName, FileModifiedTime, ImportDate, FirstPlayDate, LastPlayDate, PlayCounter);
@@ -112,4 +112,39 @@ test('Same title, different folders keep their disc flags, covers and queue orde
     const ids = query('mSelectTrackIdQuery');
     assert.deepEqual(ids({albumId:7}), [[6]]);
     assert.deepEqual(ids({albumId:8}), [[7],[8]]);
+});
+
+test('Only legacy CD records request a rescan, without changing stored history', () => {
+    db.exec('SAVEPOINT disc_upgrade');
+    try {
+        const add = db.prepare('INSERT INTO Tracks(FileName, AlbumPath, DiscNumber, TrackNumber, AlbumTitle, ArtistName, AlbumArtistName) VALUES (?,?,?,?,?,?,?)');
+        const history = db.prepare('INSERT INTO TracksData VALUES (?, ?, 10, 20, 30, 7)');
+        const time = '2026-01-01T00:00:00.000';
+        const cases = [
+            ['/music/Standard/CD1/', 1, 1, 'A', 'B', null, true],
+            ['/music/Deluxe/cd2/', 2, 1, 'A', null, 'B', true],
+            ['/music/CD10/', 10, 1, 'A', 'B', null, true],
+            ['/music/CD2/', 1, 1, 'A', 'B', null, false],
+            ['/music/CD01/', 1, 1, 'A', 'B', null, false],
+            ['/music/CD1/', 1, 0, 'A', 'B', null, false],
+            ['/music/CD1/', 1, 1, '', 'B', null, false],
+            ['/music/CD1/', 1, 1, 'A', ' ', null, false],
+            ['/CD1/', 1, 1, 'A', 'B', null, false],
+            ['elisa-disc-set:/music/key', 1, 1, 'A', 'B', null, false],
+            ['/music/Deluxe/', 1, 1, 'A', 'B', null, false],
+        ];
+        cases.forEach((row, i) => {
+            add.run('disc-' + i, ...row.slice(0, 6));
+            history.run('disc-' + i, time);
+        });
+        const stored = db.prepare('SELECT * FROM TracksData ORDER BY FileName');
+        const before = stored.all();
+        const restored = new Map(query('mSelectAllTrackFilesQuery')({}));
+        cases.forEach((row, i) => {
+            assert.equal(restored.get('disc-' + i), row[6] ? '1970-01-01T00:00:00.000' : time, row[0]);
+        });
+        assert.deepEqual(stored.all(), before);
+    } finally {
+        db.exec('ROLLBACK TO disc_upgrade; RELEASE disc_upgrade');
+    }
 });
