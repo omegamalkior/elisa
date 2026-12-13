@@ -99,18 +99,13 @@ FocusScope {
     }
 
     function loadImage() {
-        if (background.pendingImageIncubator) {
-            background.pendingImageIncubator.forceCompletion();
-            background.pendingImageIncubator.object.statusChanged.disconnect(replaceWhenLoaded);
-            background.pendingImageIncubator.object.destroy();
-            background.pendingImageIncubator = undefined;
-        }
-
-        if (images.pendingImageIncubator) {
-            images.pendingImageIncubator.forceCompletion();
-            images.pendingImageIncubator.object.statusChanged.disconnect(replaceIconWhenLoaded);
-            images.pendingImageIncubator.object.destroy();
-            images.pendingImageIncubator = undefined;
+        for (const stack of [background, images]) {
+            const pending = stack.pendingImageIncubator;
+            if (pending) {
+                stack.pendingImageIncubator = undefined;
+                pending.forceCompletion();
+                pending.object?.destroy();
+            }
         }
 
         background.doesSkipAnimation = background.currentItem == undefined || !headerBar.transitionsEnabled;
@@ -124,16 +119,14 @@ FocusScope {
         });
     }
 
-    function replaceWhenLoaded() {
-        background.pendingImageIncubator.object.statusChanged.disconnect(replaceWhenLoaded);
-        background.replace(background.pendingImageIncubator.object, {}, StackView.Transition);
-        background.pendingImageIncubator = undefined;
-    }
-
-    function replaceIconWhenLoaded() {
-        images.pendingImageIncubator.object.statusChanged.disconnect(replaceIconWhenLoaded);
-        images.replace(images.pendingImageIncubator.object, {}, StackView.Transition);
-        images.pendingImageIncubator = undefined;
+    function replaceLoadedImage(stack, item) {
+        // Component completion can precede publication of the incubated object.
+        // Ignore callbacks from an image superseded by a later request.
+        if (!item || stack.pendingImageIncubator?.object !== item || item.status === Image.Loading) {
+            return;
+        }
+        stack.pendingImageIncubator = undefined;
+        stack.replace(item, {}, StackView.Transition);
     }
 
     StackView {
@@ -186,6 +179,7 @@ FocusScope {
         id: backgroundComponent
 
         ImageWithFallback {
+            id: backgroundCover
             fallback: Qt.resolvedUrl(Theme.defaultBackgroundImage)
             asynchronous: true
 
@@ -202,13 +196,11 @@ FocusScope {
                 z: -1
             }
 
-            Component.onCompleted: {
-                if (status === Image.Loading) {
-                    statusChanged.connect(() => { if (status == Image.Ready) { headerBar.replaceWhenLoaded() } });
-                } else {
-                    headerBar.replaceWhenLoaded();
-                }
+            function publishWhenReady() {
+                headerBar.replaceLoadedImage(background, backgroundCover);
             }
+            Component.onCompleted: Qt.callLater(publishWhenReady)
+            onStatusChanged: Qt.callLater(publishWhenReady)
 
             Rectangle {
                 visible: GraphicsInfo.api === GraphicsInfo.Software
@@ -432,13 +424,11 @@ FocusScope {
                         destroy();
                     }
 
-                    Component.onCompleted: {
-                        if (status === Image.Loading) {
-                            statusChanged.connect(headerBar.replaceIconWhenLoaded);
-                        } else {
-                            headerBar.replaceIconWhenLoaded();
-                        }
+                    function publishWhenReady() {
+                        headerBar.replaceLoadedImage(images, headerCover);
                     }
+                    Component.onCompleted: Qt.callLater(publishWhenReady)
+                    onStatusChanged: Qt.callLater(publishWhenReady)
                 }
             }
 
