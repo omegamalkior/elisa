@@ -171,7 +171,7 @@ void AbstractFileListing::scanDirectory(QSet<QString> &guard,
     // we check for existence, too (canonicalPath might be empty, too, in that case)
     const QDir rootDirectory(path.toLocalFile());
     const QString canonicalDirectoryPath = rootDirectory.canonicalPath();
-    if (!rootDirectory.exists() || canonicalDirectoryPath.isEmpty() || guard.contains(canonicalDirectoryPath)) {
+    if (!rootDirectory.exists() || !rootDirectory.isReadable() || canonicalDirectoryPath.isEmpty() || guard.contains(canonicalDirectoryPath)) {
         return;
     }
     guard.insert(canonicalDirectoryPath);
@@ -198,6 +198,10 @@ void AbstractFileListing::scanDirectory(QSet<QString> &guard,
     const auto previousListing = d->mDiscoveredDirectories.value(path);
     for (const auto &oneEntry : previousListing) {
         if (!currentFilesList.contains(oneEntry.path)) {
+            // A hidden or filtered directory can still exist on disk.
+            if (!oneEntry.isFile && QFileInfo::exists(oneEntry.path.toLocalFile())) {
+                continue;
+            }
             removedEntries.push_back(oneEntry);
         }
     }
@@ -299,6 +303,7 @@ void AbstractFileListing::executeInit(const QHash<QUrl, QDateTime> &allFiles)
 
     QList<QUrl> removedPaths;
 
+    QSet<QUrl> restoredFolders;
     for (const auto &pathInfo : allFiles.asKeyValueRange()) {
         const auto &pathToBeIndexed = pathInfo.first;
         const auto &lastModified = pathInfo.second;
@@ -310,6 +315,19 @@ void AbstractFileListing::executeInit(const QHash<QUrl, QDateTime> &allFiles)
         if (indexThisPath) {
             const auto parentPath = getParentDirectory(pathToBeIndexed);
             d->mDiscoveredDirectories[parentPath].insert({pathToBeIndexed, true, lastModified});
+            // Restore the same directory links as a live scan. Otherwise a
+            // folder renamed while Elisa is closed leaves every old track.
+            auto folder = parentPath;
+            while (folder.isLocalFile() && !restoredFolders.contains(folder)) {
+                restoredFolders.insert(folder);
+                const auto parent = getParentDirectory(folder);
+                if (parent == folder || !std::any_of(d->mAllRootPaths.cbegin(), d->mAllRootPaths.cend(),
+                        [&](const auto &root) { return QUrl::fromLocalFile(root).isParentOf(folder); })) {
+                    break;
+                }
+                d->mDiscoveredDirectories[parent].insert({folder, false, {}});
+                folder = parent;
+            }
         } else {
             removedPaths.push_back(pathToBeIndexed);
         }

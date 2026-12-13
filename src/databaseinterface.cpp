@@ -4829,7 +4829,7 @@ tracksCover.`AlbumPath` = album.`AlbumPath`
 ) as EmbeddedCover 
 FROM 
 `TracksData` tracksMapping 
-LEFT JOIN 
+JOIN
 `Tracks` tracks 
 ON 
 tracksMapping.`FileName` = tracks.`FileName` 
@@ -6610,6 +6610,7 @@ CASE WHEN tracksMapping.FileName IN (
 ) THEN '1970-01-01T00:00:00.000'
 ELSE tracksMapping.FileModifiedTime END
 FROM TracksData tracksMapping
+WHERE EXISTS (SELECT 1 FROM Tracks t WHERE t.FileName = tracksMapping.FileName)
 )"_s;
 
         auto result = prepareQuery(d->mSelectAllTrackFilesQuery, selectAllTrackFilesFromSourceQueryText);
@@ -8040,7 +8041,8 @@ void DatabaseInterface::internalInsertOneTrack(const DataTypes::TrackDataType &o
     if (isNewTrack) {
         insertTrackOrigin(oneTrack.resourceURI(), oneTrack.fileModificationTime(),
                           QDateTime::currentDateTime());
-    } else if (!d->mSelectTracksMapping.record().value(0).isNull() && d->mSelectTracksMapping.record().value(0).toULongLong() != 0) {
+    } else {
+        // Also refresh the timestamp when reattaching detached history.
         updateTrackOrigin(oneTrack.resourceURI(), oneTrack.fileModificationTime());
     }
 
@@ -8715,6 +8717,12 @@ void DatabaseInterface::internalRemoveTracksList(const QList<QUrl> &removedTrack
         d->mPossiblyRemovedComposerIds.insert(internalComposerIdFromName(oneRemovedTrack.composer()));
         d->mPossiblyRemovedLyricistsIds.insert(internalLyricistIdFromName(oneRemovedTrack.lyricist()));
 
+        // Keep play history by original URL when an entire folder vanishes.
+        // It can reappear after a rename or a removable volume reconnects.
+        if (removedTrackFileName.isLocalFile()
+            && !QFileInfo::exists(QFileInfo(removedTrackFileName.toLocalFile()).absolutePath())) {
+            continue;
+        }
         d->mRemoveTracksMapping.bindValue(QStringLiteral(":fileName"), removedTrackFileName.toString());
 
         auto result = execQuery(d->mRemoveTracksMapping);

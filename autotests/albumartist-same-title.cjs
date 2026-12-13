@@ -198,3 +198,17 @@ test('Same-folder collision resolves once, while a lone compilation retains gues
         db.exec('ROLLBACK TO guest_case; RELEASE guest_case');
     }
 });
+
+test('Detached history stays available without restoring a phantom track', () => {
+    db.exec('SAVEPOINT detached_history');
+    try {
+        db.exec("INSERT INTO TracksData VALUES ('absent.flac', 123, 10, 20, 30, 7)");
+        const restore = query('mSelectAllTrackFilesQuery');
+        assert.equal(new Map(restore({})).has('absent.flac'), false);
+        db.exec("INSERT INTO Tracks(FileName) VALUES ('absent.flac')");
+        assert.equal(new Map(restore({})).get('absent.flac'), 123);
+        assert.equal(db.prepare("SELECT PlayCounter FROM TracksData WHERE FileName='absent.flac'").get().PlayCounter, 7);
+    } finally {
+        db.exec('ROLLBACK TO detached_history; RELEASE detached_history');
+    }
+});
