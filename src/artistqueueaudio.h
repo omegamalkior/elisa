@@ -97,6 +97,9 @@ inline DataTypes::ListTrackDataType select(const DataTypes::ListTrackDataType &t
     std::vector<Key> keys;
     keys.reserve(tracks.size());
     for (const auto &t : tracks) {
+        if (stop.load(std::memory_order_relaxed)) {
+            return {};
+        }
         const auto key = candidateKey(t);
         keys.emplace_back(key.cbegin(), key.cend());
     }

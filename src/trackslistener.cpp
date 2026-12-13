@@ -327,7 +327,17 @@ void TracksListener::artistSelectionRequested(qulonglong token, const QString &t
             return d->mDatabase->tracksDataFromAuthor(title);
         }
         ListTrackDataType ordered;
+        // A request contains either album IDs or track IDs. Reuse a repeated
+        // row's expansion only within this snapshot, keeping its display order.
+        // Audio equality is still checked separately by the matching worker.
+        QHash<qulonglong, QPair<qsizetype, qsizetype>> ranges;
         for (const auto id : orderedIds) {
+            const auto prior = ranges.constFind(id);
+            if (prior != ranges.cend()) {
+                ordered.append(ordered.mid(prior->first, prior->second));
+                continue;
+            }
+            const auto start = ordered.size();
             if (trackRows) {
                 const auto track = d->mDatabase->trackDataFromDatabaseId(id);
                 if (!track.isEmpty()) {
@@ -336,6 +346,7 @@ void TracksListener::artistSelectionRequested(qulonglong token, const QString &t
             } else {
                 ordered.append(d->mDatabase->albumData(id));
             }
+            ranges.insert(id, {start, ordered.size() - start});
         }
         return ordered;
     };
