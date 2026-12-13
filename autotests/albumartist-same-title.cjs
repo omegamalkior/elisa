@@ -65,6 +65,8 @@ db.exec(`
     INSERT INTO TracksData(FileName) SELECT FileName FROM Tracks;
 `);
 
+db.exec(source.split('const auto albumMatches = uR"(')[1].split(')"_s;')[0]);
+
 for (const filtered of [false, true]) {
     const mode = filtered ? 'album artists only' : 'all artists';
     for (const genre of [null, 'Jazz']) {
@@ -146,5 +148,53 @@ test('Only legacy CD records request a rescan, without changing stored history',
         assert.deepEqual(stored.all(), before);
     } finally {
         db.exec('ROLLBACK TO disc_upgrade; RELEASE disc_upgrade');
+    }
+});
+
+test('A missing Album Artist tag at the end of a named release retains its count and disc', () => {
+    db.exec('SAVEPOINT mixed_tags');
+    try {
+        db.exec('UPDATE Tracks SET AlbumArtistName=NULL WHERE ID=8');
+        for (const filtered of [false,true]) {
+            const mode = filtered ? 'AlbumArtist' : 'Artist';
+            for (const genre of ['', 'Pop']) {
+                const grid = query('mSelectAllAlbumsShortWith' + (genre ? 'Genre' : '') + mode + 'FilterQuery', filtered);
+                const queue = query('mSelectTracksFrom' + mode + (genre ? 'AndGenre' : ''), filtered);
+                const rows = grid({artistFilter:'Duo', ...(genre && {genreFilter:genre})});
+                assert.deepEqual(rows.filter(r => r[0] === 8).map(r => [r[10], r[12]]), [[0,2]]);
+                assert.deepEqual(queue({artistName:'Duo', ...(genre && {genre})}).filter(r => r[2] === 8).map(r => r[0]), [7,8]);
+            }
+        }
+        assert.deepEqual(query('mSelectTrackIdQuery')({albumId:8}), [[7],[8]]);
+    } finally {
+        db.exec('ROLLBACK TO mixed_tags; RELEASE mixed_tags');
+    }
+});
+
+test('Same-folder collision resolves once, while a lone compilation retains guests', () => {
+    db.exec('SAVEPOINT guest_case');
+    try {
+        db.exec("UPDATE Tracks SET AlbumArtistName=NULL, ArtistName='Guest' WHERE ID=8");
+        const direct = query('mSelectTrackIdQuery');
+        assert.deepEqual(direct({albumId:8}), [[7],[8]]);
+        db.exec("UPDATE Tracks SET ArtistName='Duo' WHERE ID=8");
+        db.exec("INSERT INTO Albums VALUES (9,'Sessions','Other','/music/Duo/Rome','')");
+        db.exec("INSERT INTO Tracks(ID,Title,ArtistName,AlbumArtistName,AlbumTitle,AlbumPath,Genre,FileName,TrackNumber) VALUES (9,'Finale','Other','Other','Sessions','/music/Duo/Rome','Pop','Finale.flac',1)");
+        db.exec("INSERT INTO TracksData(FileName) VALUES ('Finale.flac')");
+        for (const filtered of [false,true]) {
+            const mode = filtered ? 'AlbumArtist' : 'Artist';
+            for (const genre of ['', 'Pop']) {
+                const queue = query('mSelectTracksFrom' + mode + (genre ? 'AndGenre' : ''), filtered);
+                const rows = queue({artistName:'Duo', ...(genre && {genre})});
+                assert.deepEqual(rows.filter(r => r[0] === 8).map(r => r[2]), [8]);
+            }
+        }
+        assert.deepEqual(direct({albumId:8}), [[7],[8]]);
+        assert.deepEqual(direct({albumId:9}), [[9]]);
+        db.exec("INSERT INTO Albums VALUES (10,'Sessions',NULL,'/music/Duo/Rome','')");
+        assert.deepEqual(direct({albumId:8}), [[7]]);
+        assert.deepEqual(direct({albumId:10}), [[8]]);
+    } finally {
+        db.exec('ROLLBACK TO guest_case; RELEASE guest_case');
     }
 });

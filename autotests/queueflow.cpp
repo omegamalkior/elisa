@@ -71,6 +71,12 @@ int main(int argc,char **argv) {
         // Separate scan batches, disc two arriving first, then a rescan.
         for (auto it=tracks.crbegin();it!=tracks.crend();++it) db.insertTracksList({*it});
     }
+    if (app.arguments().contains(u"--mixed"_s)) {
+        // The later disc has no Album Artist tag. The earlier disc names
+        // the same performer explicitly, and both belong to Standard.
+        tracks[1][DataTypes::AlbumArtistRole] = artist;
+        tracks[2].remove(DataTypes::AlbumArtistRole);
+    }
     db.insertTracksList(tracks);
     VERIFY(db.allTracksData().size()==11);
     TracksListener listener(&db);

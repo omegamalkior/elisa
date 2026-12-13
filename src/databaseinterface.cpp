@@ -4064,8 +4064,33 @@ void DatabaseInterface::initDataQueries()
     {
         // Match the edition folder before checking the nullable album artist.
         QSqlQuery indexQuery(d->mTracksDatabase);
+        // A missing tag can fall back to the track artist. Keep the title and
+        // edition folder indexable even when that match needs an OR.
+        if (!indexQuery.exec(u"CREATE INDEX IF NOT EXISTS TracksTitlePathIndex ON Tracks(AlbumTitle, AlbumPath, AlbumArtistName)"_s)) {
+            qCWarning(orgKdeElisaDatabase) << "Cannot index track folders" << indexQuery.lastError();
+        }
         if (!indexQuery.exec(u"CREATE INDEX IF NOT EXISTS AlbumsTitlePathIndex ON Albums(Title, AlbumPath, ArtistName)"_s)) {
             qCWarning(orgKdeElisaDatabase) << "Cannot index album folders" << indexQuery.lastError();
+        }
+        // Preserve the stored tags. An untagged track belongs to the untagged
+        // album if present, otherwise to a unique release or its own artist.
+        const auto albumMatches = uR"(
+CREATE TEMP VIEW IF NOT EXISTS AlbumMatches AS
+SELECT a.*,
+    CASE
+        WHEN a.ArtistName IS NULL OR EXISTS (
+            SELECT 1 FROM Albums b WHERE b.Title=a.Title AND b.AlbumPath=a.AlbumPath AND b.ArtistName IS NULL
+        ) THEN 'exact'
+        WHEN EXISTS (
+            SELECT 1 FROM Albums b WHERE b.Title=a.Title AND b.AlbumPath=a.AlbumPath AND b.ID<>a.ID
+        ) THEN 'artist'
+        ELSE 'single'
+    END AS Fallback
+FROM Albums a
+)"_s;
+        if (!indexQuery.exec(albumMatches)) {
+            qCCritical(orgKdeElisaDatabase) << "Cannot resolve album membership" << indexQuery.lastError();
+            Q_EMIT databaseError();
         }
     }
 
@@ -4095,7 +4120,8 @@ FROM
 `Tracks` tracks2 
 WHERE 
 tracks2.`AlbumTitle` = album.`Title` AND 
-tracks2.`AlbumArtistName` IS album.`ArtistName` AND
+(tracks2.`AlbumArtistName` IS album.`ArtistName` OR (tracks2.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracks2.`ArtistName` = album.`ArtistName`)))) AND
 tracks2.`AlbumPath` = album.`AlbumPath` 
 ) as `IsSingleDiscAlbum`, 
 COUNT(DISTINCT tracks.`ArtistName`) as ArtistsCount, 
@@ -4109,14 +4135,16 @@ FROM
 WHERE 
 tracksCover.`HasEmbeddedCover` = 1 AND 
 tracksCover.`AlbumTitle` = album.`Title` AND 
-tracksCover.`AlbumArtistName` IS album.`ArtistName` AND
+(tracksCover.`AlbumArtistName` IS album.`ArtistName` OR (tracksCover.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracksCover.`ArtistName` = album.`ArtistName`)))) AND
 tracksCover.`AlbumPath` = album.`AlbumPath` 
 ) as EmbeddedCover 
 FROM 
-`Albums` album LEFT JOIN 
+AlbumMatches album LEFT JOIN 
 `Tracks` tracks ON 
 tracks.`AlbumTitle` = album.`Title` AND 
-tracks.`AlbumArtistName` IS album.`ArtistName` AND
+(tracks.`AlbumArtistName` IS album.`ArtistName` OR (tracks.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracks.`ArtistName` = album.`ArtistName`)))) AND
 tracks.`AlbumPath` = album.`AlbumPath`
 LEFT JOIN 
 `Genre` genres ON tracks.`Genre` = genres.`Name` 
@@ -4176,7 +4204,8 @@ FROM
 `Tracks` tracks2 
 WHERE 
 tracks2.`AlbumTitle` = album.`Title` AND 
-tracks2.`AlbumArtistName` IS album.`ArtistName` AND
+(tracks2.`AlbumArtistName` IS album.`ArtistName` OR (tracks2.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracks2.`ArtistName` = album.`ArtistName`)))) AND
 tracks2.`AlbumPath` = album.`AlbumPath` 
 ) as `IsSingleDiscAlbum`, 
 ( 
@@ -4186,7 +4215,8 @@ FROM
 WHERE 
 tracksCover.`HasEmbeddedCover` = 1 AND 
 tracksCover.`AlbumTitle` = album.`Title` AND 
-tracksCover.`AlbumArtistName` IS album.`ArtistName` AND
+(tracksCover.`AlbumArtistName` IS album.`ArtistName` OR (tracksCover.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracksCover.`ArtistName` = album.`ArtistName`)))) AND
 tracksCover.`AlbumPath` = album.`AlbumPath` 
 ) as EmbeddedCover,
 COUNT(CASE WHEN tracks.`Priority` = 1 THEN 1 WHEN tracks.`Priority` = (
@@ -4200,12 +4230,13 @@ COUNT(CASE WHEN tracks.`Priority` = 1 THEN 1 WHEN tracks.`Priority` = (
       AND other.`DiscNumber` IS tracks.`DiscNumber`
 ) THEN 1 END) as `TracksCount`
 FROM 
-`Albums` album, 
+AlbumMatches album, 
 `Tracks` tracks LEFT JOIN 
 `Genre` genres ON tracks.`Genre` = genres.`Name` 
 WHERE 
 tracks.`AlbumTitle` = album.`Title` AND 
-tracks.`AlbumArtistName` IS album.`ArtistName` AND
+(tracks.`AlbumArtistName` IS album.`ArtistName` OR (tracks.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracks.`ArtistName` = album.`ArtistName`)))) AND
 tracks.`AlbumPath` = album.`AlbumPath` 
 GROUP BY album.`ID`, album.`Title`, album.`AlbumPath` 
 ORDER BY album.`Title` COLLATE NOCASE
@@ -4242,7 +4273,8 @@ FROM
 `Tracks` tracks2 
 WHERE 
 tracks2.`AlbumTitle` = album.`Title` AND 
-tracks2.`AlbumArtistName` IS album.`ArtistName` AND
+(tracks2.`AlbumArtistName` IS album.`ArtistName` OR (tracks2.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracks2.`ArtistName` = album.`ArtistName`)))) AND
 tracks2.`AlbumPath` = album.`AlbumPath` 
 ) as `IsSingleDiscAlbum`, 
 ( 
@@ -4252,7 +4284,8 @@ FROM
 WHERE 
 tracksCover.`HasEmbeddedCover` = 1 AND 
 tracksCover.`AlbumTitle` = album.`Title` AND 
-tracksCover.`AlbumArtistName` IS album.`ArtistName` AND
+(tracksCover.`AlbumArtistName` IS album.`ArtistName` OR (tracksCover.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracksCover.`ArtistName` = album.`ArtistName`)))) AND
 tracksCover.`AlbumPath` = album.`AlbumPath` 
 ) as EmbeddedCover, 
 ( 
@@ -4263,7 +4296,8 @@ WHERE
 tracksCount.`Genre` = :genreFilter AND
 tracksCount.`AlbumTitle` = album.`Title` AND 
 tracksCount.`AlbumPath` = album.`AlbumPath` AND
-tracksCount.`AlbumArtistName` IS album.`ArtistName` AND
+(tracksCount.`AlbumArtistName` IS album.`ArtistName` OR (tracksCount.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracksCount.`ArtistName` = album.`ArtistName`)))) AND
 (tracksCount.`AlbumArtistName` = :artistFilter OR 
 (tracksCount.`ArtistName` = :artistFilter 
 ) 
@@ -4284,26 +4318,29 @@ tracksCount.`AlbumPath` IS tracks2.`AlbumPath`
 ) 
 ) as TracksCount 
 FROM 
-`Albums` album, 
+AlbumMatches album, 
 `Tracks` tracks LEFT JOIN 
 `Genre` genres ON tracks.`Genre` = genres.`Name` 
 WHERE 
 tracks.`AlbumTitle` = album.`Title` AND 
-tracks.`AlbumArtistName` IS album.`ArtistName` AND
+(tracks.`AlbumArtistName` IS album.`ArtistName` OR (tracks.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracks.`ArtistName` = album.`ArtistName`)))) AND
 tracks.`AlbumPath` = album.`AlbumPath` AND
 album.`ID` IN (
   SELECT matched.`ID`
   FROM `Tracks` tracksOfArtist
-  JOIN `Albums` matched ON matched.`Title` = tracksOfArtist.`AlbumTitle`
+  JOIN AlbumMatches matched ON matched.`Title` = tracksOfArtist.`AlbumTitle`
     AND matched.`AlbumPath` = tracksOfArtist.`AlbumPath`
-    AND matched.`ArtistName` IS tracksOfArtist.`AlbumArtistName`
+    AND (tracksOfArtist.`AlbumArtistName` IS matched.`ArtistName` OR (tracksOfArtist.`AlbumArtistName` IS NULL AND
+    (matched.Fallback = 'single' OR (matched.Fallback = 'artist' AND tracksOfArtist.`ArtistName` = matched.`ArtistName`))))
   WHERE tracksOfArtist.`ArtistName` = :artistFilter OR tracksOfArtist.`AlbumArtistName` = :artistFilter 
 ) AND 
 EXISTS (
   SELECT 1 FROM `Tracks` tracks2
   WHERE tracks2.`AlbumTitle` = album.`Title` AND
   tracks2.`AlbumPath` = album.`AlbumPath` AND
-  tracks2.`AlbumArtistName` IS album.`ArtistName` AND
+  (tracks2.`AlbumArtistName` IS album.`ArtistName` OR (tracks2.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracks2.`ArtistName` = album.`ArtistName`)))) AND
   tracks2.`Genre` = :genreFilter AND
   (tracks2.`ArtistName` = :artistFilter OR tracks2.`AlbumArtistName` = :artistFilter) 
 ) 
@@ -4359,7 +4396,8 @@ FROM
 `Tracks` tracks2 
 WHERE 
 tracks2.`AlbumTitle` = album.`Title` AND 
-tracks2.`AlbumArtistName` IS album.`ArtistName` AND
+(tracks2.`AlbumArtistName` IS album.`ArtistName` OR (tracks2.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracks2.`ArtistName` = album.`ArtistName`)))) AND
 tracks2.`AlbumPath` = album.`AlbumPath` 
 ) as `IsSingleDiscAlbum`, 
 ( 
@@ -4369,7 +4407,8 @@ FROM
 WHERE 
 tracksCover.`HasEmbeddedCover` = 1 AND 
 tracksCover.`AlbumTitle` = album.`Title` AND 
-tracksCover.`AlbumArtistName` IS album.`ArtistName` AND
+(tracksCover.`AlbumArtistName` IS album.`ArtistName` OR (tracksCover.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracksCover.`ArtistName` = album.`ArtistName`)))) AND
 tracksCover.`AlbumPath` = album.`AlbumPath` 
 ) as EmbeddedCover, 
 ( 
@@ -4379,7 +4418,8 @@ FROM
 WHERE 
 tracksCount.`AlbumTitle` = album.`Title` AND 
 tracksCount.`AlbumPath` = album.`AlbumPath` AND
-tracksCount.`AlbumArtistName` IS album.`ArtistName` AND
+(tracksCount.`AlbumArtistName` IS album.`ArtistName` OR (tracksCount.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracksCount.`ArtistName` = album.`ArtistName`)))) AND
 (tracksCount.`AlbumArtistName` = :artistFilter OR 
 (tracksCount.`ArtistName` = :artistFilter 
 ) 
@@ -4400,19 +4440,21 @@ tracksCount.`AlbumPath` IS tracks2.`AlbumPath`
 ) 
 ) as TracksCount 
 FROM 
-`Albums` album, 
+AlbumMatches album, 
 `Tracks` tracks LEFT JOIN 
 `Genre` genres ON tracks.`Genre` = genres.`Name` 
 WHERE 
 tracks.`AlbumTitle` = album.`Title` AND 
-tracks.`AlbumArtistName` IS album.`ArtistName` AND
+(tracks.`AlbumArtistName` IS album.`ArtistName` OR (tracks.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracks.`ArtistName` = album.`ArtistName`)))) AND
 tracks.`AlbumPath` = album.`AlbumPath` AND
 album.`ID` IN (
   SELECT matched.`ID`
   FROM `Tracks` tracksOfArtist
-  JOIN `Albums` matched ON matched.`Title` = tracksOfArtist.`AlbumTitle`
+  JOIN AlbumMatches matched ON matched.`Title` = tracksOfArtist.`AlbumTitle`
     AND matched.`AlbumPath` = tracksOfArtist.`AlbumPath`
-    AND matched.`ArtistName` IS tracksOfArtist.`AlbumArtistName`
+    AND (tracksOfArtist.`AlbumArtistName` IS matched.`ArtistName` OR (tracksOfArtist.`AlbumArtistName` IS NULL AND
+    (matched.Fallback = 'single' OR (matched.Fallback = 'artist' AND tracksOfArtist.`ArtistName` = matched.`ArtistName`))))
   WHERE tracksOfArtist.`ArtistName` = :artistFilter OR tracksOfArtist.`AlbumArtistName` = :artistFilter 
 ) AND 
 EXISTS (
@@ -4422,7 +4464,8 @@ EXISTS (
   WHERE 
   tracks2.`AlbumTitle` = album.`Title` AND 
   tracks2.`AlbumPath` = album.`AlbumPath` AND
-  tracks2.`AlbumArtistName` IS album.`ArtistName` AND
+  (tracks2.`AlbumArtistName` IS album.`ArtistName` OR (tracks2.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracks2.`ArtistName` = album.`ArtistName`)))) AND
   (tracks2.`ArtistName` = :artistFilter OR tracks2.`AlbumArtistName` = :artistFilter) 
 ) 
 GROUP BY album.`ID`, album.`Title`, album.`AlbumPath` 
@@ -4791,10 +4834,11 @@ LEFT JOIN
 ON 
 tracksMapping.`FileName` = tracks.`FileName` 
 LEFT JOIN 
-`Albums` album 
+AlbumMatches album 
 ON 
 tracks.`AlbumTitle` = album.`Title` AND 
-(tracks.`AlbumArtistName` = album.`ArtistName` OR tracks.`AlbumArtistName` IS NULL ) AND 
+(tracks.`AlbumArtistName` IS album.`ArtistName` OR (tracks.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracks.`ArtistName` = album.`ArtistName`)))) AND 
 tracks.`AlbumPath` = album.`AlbumPath` 
 LEFT JOIN `Genre` trackGenre ON trackGenre.`Name` = tracks.`Genre` 
 LEFT JOIN `Composer` trackComposer ON trackComposer.`Name` = tracks.`Composer` 
@@ -4951,10 +4995,11 @@ FROM
 `Tracks` tracks, 
 `TracksData` tracksMapping 
 LEFT JOIN 
-`Albums` album 
+AlbumMatches album 
 ON 
 tracks.`AlbumTitle` = album.`Title` AND 
-(tracks.`AlbumArtistName` = album.`ArtistName` OR tracks.`AlbumArtistName` IS NULL ) AND 
+(tracks.`AlbumArtistName` IS album.`ArtistName` OR (tracks.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracks.`ArtistName` = album.`ArtistName`)))) AND 
 tracks.`AlbumPath` = album.`AlbumPath` 
 LEFT JOIN `Genre` trackGenre ON trackGenre.`Name` = tracks.`Genre` 
 LEFT JOIN `Composer` trackComposer ON trackComposer.`Name` = tracks.`Composer` 
@@ -5086,10 +5131,11 @@ FROM
 `Tracks` tracks, 
 `TracksData` tracksMapping 
 LEFT JOIN 
-`Albums` album 
+AlbumMatches album 
 ON 
 tracks.`AlbumTitle` = album.`Title` AND 
-(tracks.`AlbumArtistName` = album.`ArtistName` OR tracks.`AlbumArtistName` IS NULL ) AND 
+(tracks.`AlbumArtistName` IS album.`ArtistName` OR (tracks.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracks.`ArtistName` = album.`ArtistName`)))) AND 
 tracks.`AlbumPath` = album.`AlbumPath` 
 LEFT JOIN `Genre` trackGenre ON trackGenre.`Name` = tracks.`Genre` 
 LEFT JOIN `Composer` trackComposer ON trackComposer.`Name` = tracks.`Composer` 
@@ -5226,10 +5272,11 @@ FROM
 `Tracks` tracks, 
 `TracksData` tracksMapping 
 LEFT JOIN 
-`Albums` album 
+AlbumMatches album 
 ON 
 tracks.`AlbumTitle` = album.`Title` AND 
-(tracks.`AlbumArtistName` = album.`ArtistName` OR tracks.`AlbumArtistName` IS NULL ) AND 
+(tracks.`AlbumArtistName` IS album.`ArtistName` OR (tracks.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracks.`ArtistName` = album.`ArtistName`)))) AND 
 tracks.`AlbumPath` = album.`AlbumPath` 
 LEFT JOIN `Genre` trackGenre ON trackGenre.`Name` = tracks.`Genre` 
 LEFT JOIN `Composer` trackComposer ON trackComposer.`Name` = tracks.`Composer` 
@@ -5401,10 +5448,11 @@ tracks.`Rating`
 FROM 
 `Tracks` tracks 
 LEFT JOIN 
-`Albums` album 
+AlbumMatches album 
 ON 
 tracks.`AlbumTitle` = album.`Title` AND 
-(tracks.`AlbumArtistName` = album.`ArtistName` OR tracks.`AlbumArtistName` IS NULL ) AND 
+(tracks.`AlbumArtistName` IS album.`ArtistName` OR (tracks.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracks.`ArtistName` = album.`ArtistName`)))) AND 
 tracks.`AlbumPath` = album.`AlbumPath` 
 
 )"_s;
@@ -5582,7 +5630,8 @@ FROM
 `Tracks` tracksFromAlbum1 
 WHERE 
 tracksFromAlbum1.`AlbumTitle` = album.`Title` AND 
-tracksFromAlbum1.`AlbumArtistName` IS album.`ArtistName` AND
+(tracksFromAlbum1.`AlbumArtistName` IS album.`ArtistName` OR (tracksFromAlbum1.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracksFromAlbum1.`ArtistName` = album.`ArtistName`)))) AND
 tracksFromAlbum1.`AlbumPath` = album.`AlbumPath` 
 ) AS ArtistsCount, 
 ( 
@@ -5592,7 +5641,8 @@ FROM
 `Tracks` tracksFromAlbum2 
 WHERE 
 tracksFromAlbum2.`AlbumTitle` = album.`Title` AND 
-tracksFromAlbum2.`AlbumArtistName` IS album.`ArtistName` AND
+(tracksFromAlbum2.`AlbumArtistName` IS album.`ArtistName` OR (tracksFromAlbum2.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracksFromAlbum2.`ArtistName` = album.`ArtistName`)))) AND
 tracksFromAlbum2.`AlbumPath` = album.`AlbumPath` 
 ) AS AllArtists, 
 tracks.`AlbumArtistName`, 
@@ -5611,7 +5661,8 @@ FROM
 `Tracks` tracks2 
 WHERE 
 tracks2.`AlbumTitle` = album.`Title` AND 
-tracks2.`AlbumArtistName` IS album.`ArtistName` AND
+(tracks2.`AlbumArtistName` IS album.`ArtistName` OR (tracks2.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracks2.`ArtistName` = album.`ArtistName`)))) AND
 tracks2.`AlbumPath` = album.`AlbumPath` 
 ) as `IsSingleDiscAlbum`, 
 trackGenre.`Name`, 
@@ -5638,7 +5689,8 @@ tracksCover.`HasEmbeddedCover` = 1 AND
 tracksCover.`FileName` = tracks.`FileName` ) OR 
 ( 
 tracksCover.`AlbumTitle` = album.`Title` AND 
-tracksCover.`AlbumArtistName` IS album.`ArtistName` AND
+(tracksCover.`AlbumArtistName` IS album.`ArtistName` OR (tracksCover.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracksCover.`ArtistName` = album.`ArtistName`)))) AND
 tracksCover.`AlbumPath` = album.`AlbumPath` 
 ) 
 ) 
@@ -5647,11 +5699,12 @@ FROM
 `Tracks` tracks, 
 `TracksData` tracksMapping 
 LEFT JOIN 
-`Albums` album 
+AlbumMatches album 
 ON 
 album.`ID` = :albumId AND 
 tracks.`AlbumTitle` = album.`Title` AND 
-(tracks.`AlbumArtistName` = album.`ArtistName` OR tracks.`AlbumArtistName` IS NULL ) AND 
+(tracks.`AlbumArtistName` IS album.`ArtistName` OR (tracks.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracks.`ArtistName` = album.`ArtistName`)))) AND 
 tracks.`AlbumPath` = album.`AlbumPath` 
 LEFT JOIN `Composer` trackComposer ON trackComposer.`Name` = tracks.`Composer` 
 LEFT JOIN `Lyricist` trackLyricist ON trackLyricist.`Name` = tracks.`Lyricist` 
@@ -5696,11 +5749,12 @@ FROM
 `Tracks` tracks, 
 `TracksData` tracksMapping 
 LEFT JOIN 
-`Albums` album 
+AlbumMatches album 
 ON 
 album.`ID` = :albumId AND 
 tracks.`AlbumTitle` = album.`Title` AND 
-(tracks.`AlbumArtistName` = album.`ArtistName` OR tracks.`AlbumArtistName` IS NULL ) AND 
+(tracks.`AlbumArtistName` IS album.`ArtistName` OR (tracks.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracks.`ArtistName` = album.`ArtistName`)))) AND 
 tracks.`AlbumPath` = album.`AlbumPath` 
 WHERE 
 tracksMapping.`FileName` = tracks.`FileName` AND 
@@ -5829,10 +5883,11 @@ FROM
 `Tracks` tracks, 
 `TracksData` tracksMapping 
 LEFT JOIN 
-`Albums` album 
+AlbumMatches album 
 ON 
 tracks.`AlbumTitle` = album.`Title` AND 
-(tracks.`AlbumArtistName` = album.`ArtistName` OR tracks.`AlbumArtistName` IS NULL ) AND 
+(tracks.`AlbumArtistName` IS album.`ArtistName` OR (tracks.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracks.`ArtistName` = album.`ArtistName`)))) AND 
 tracks.`AlbumPath` = album.`AlbumPath` 
 LEFT JOIN `Composer` trackComposer ON trackComposer.`Name` = tracks.`Composer` 
 LEFT JOIN `Lyricist` trackLyricist ON trackLyricist.`Name` = tracks.`Lyricist` 
@@ -5949,10 +6004,11 @@ FROM
 `Tracks` tracks, 
 `TracksData` tracksMapping 
 LEFT JOIN 
-`Albums` album 
+AlbumMatches album 
 ON 
 tracks.`AlbumTitle` = album.`Title` AND 
-(tracks.`AlbumArtistName` = album.`ArtistName` OR tracks.`AlbumArtistName` IS NULL ) AND 
+(tracks.`AlbumArtistName` IS album.`ArtistName` OR (tracks.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracks.`ArtistName` = album.`ArtistName`)))) AND 
 tracks.`AlbumPath` = album.`AlbumPath` 
 LEFT JOIN `Composer` trackComposer ON trackComposer.`Name` = tracks.`Composer` 
 LEFT JOIN `Lyricist` trackLyricist ON trackLyricist.`Name` = tracks.`Lyricist` 
@@ -6027,10 +6083,11 @@ SELECT DISTINCT trackGenre.`Name`
 FROM 
 `Tracks` tracks 
 LEFT JOIN 
-`Albums` album 
+AlbumMatches album 
 ON 
 tracks.`AlbumTitle` = album.`Title` AND 
-(tracks.`AlbumArtistName` = album.`ArtistName` OR tracks.`AlbumArtistName` IS NULL ) AND 
+(tracks.`AlbumArtistName` IS album.`ArtistName` OR (tracks.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracks.`ArtistName` = album.`ArtistName`)))) AND 
 tracks.`AlbumPath` = album.`AlbumPath` 
 LEFT JOIN `Genre` trackGenre ON trackGenre.`Name` = tracks.`Genre` 
 WHERE 
@@ -6054,10 +6111,11 @@ SELECT DISTINCT trackGenre.`Name`
 FROM 
 `Tracks` tracks 
 LEFT JOIN 
-`Albums` album 
+AlbumMatches album 
 ON 
 tracks.`AlbumTitle` = album.`Title` AND 
-(tracks.`AlbumArtistName` = album.`ArtistName` OR tracks.`AlbumArtistName` IS NULL ) AND 
+(tracks.`AlbumArtistName` IS album.`ArtistName` OR (tracks.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracks.`ArtistName` = album.`ArtistName`)))) AND 
 tracks.`AlbumPath` = album.`AlbumPath` 
 LEFT JOIN `Genre` trackGenre ON trackGenre.`Name` = tracks.`Genre` 
 WHERE 
@@ -6080,11 +6138,12 @@ album.`ID` = :albumId
 SELECT distinct count(album.`ID`) 
 FROM 
 `Tracks` tracks, 
-`Albums` album 
+AlbumMatches album 
 LEFT JOIN `Composer` albumComposer ON albumComposer.`Name` = tracks.`Composer` 
 WHERE 
 (tracks.`AlbumTitle` = album.`Title` OR tracks.`AlbumTitle` IS NULL ) AND 
-(tracks.`AlbumArtistName` = album.`ArtistName` OR tracks.`AlbumArtistName` IS NULL ) AND 
+(tracks.`AlbumArtistName` IS album.`ArtistName` OR (tracks.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracks.`ArtistName` = album.`ArtistName`)))) AND 
 (tracks.`AlbumPath` = album.`AlbumPath` OR tracks.`AlbumPath` IS NULL ) AND 
 albumComposer.`Name` = :artistName
 )"_s;
@@ -6105,11 +6164,12 @@ albumComposer.`Name` = :artistName
 SELECT distinct count(album.`ID`) 
 FROM 
 `Tracks` tracks, 
-`Albums` album 
+AlbumMatches album 
 LEFT JOIN `Lyricist` albumLyricist ON albumLyricist.`Name` = tracks.`Lyricist` 
 WHERE 
 (tracks.`AlbumTitle` = album.`Title` OR tracks.`AlbumTitle` IS NULL ) AND 
-(tracks.`AlbumArtistName` = album.`ArtistName` OR tracks.`AlbumArtistName` IS NULL ) AND 
+(tracks.`AlbumArtistName` IS album.`ArtistName` OR (tracks.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracks.`ArtistName` = album.`ArtistName`)))) AND 
 (tracks.`AlbumPath` = album.`AlbumPath` OR tracks.`AlbumPath` IS NULL ) AND 
 albumLyricist.`Name` = :artistName
 )"_s;
@@ -6409,10 +6469,11 @@ FROM
 `Tracks` tracks, 
 `TracksData` tracksMapping 
 LEFT JOIN 
-`Albums` album 
+AlbumMatches album 
 ON 
 tracks.`AlbumTitle` = album.`Title` AND 
-(tracks.`AlbumArtistName` = album.`ArtistName` OR tracks.`AlbumArtistName` IS NULL ) AND 
+(tracks.`AlbumArtistName` IS album.`ArtistName` OR (tracks.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracks.`ArtistName` = album.`ArtistName`)))) AND 
 tracks.`AlbumPath` = album.`AlbumPath` 
 LEFT JOIN `Composer` trackComposer ON trackComposer.`Name` = tracks.`Composer` 
 LEFT JOIN `Lyricist` trackLyricist ON trackLyricist.`Name` = tracks.`Lyricist` 
@@ -6598,13 +6659,14 @@ SELECT
 tracks.`ID`,  tracksMapping.`FileName` 
 FROM 
 `Tracks` tracks, 
-`Albums` album, 
+AlbumMatches album, 
 `TracksData` tracksMapping 
 WHERE 
 tracks.`Title` = :title AND 
 album.`ID` = :album AND 
 (tracks.`AlbumTitle` = album.`Title` OR tracks.`AlbumTitle` IS NULL ) AND 
-(tracks.`AlbumArtistName` = album.`ArtistName` OR tracks.`AlbumArtistName` IS NULL ) AND 
+(tracks.`AlbumArtistName` IS album.`ArtistName` OR (tracks.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracks.`ArtistName` = album.`ArtistName`)))) AND 
 (tracks.`AlbumPath` = album.`AlbumPath` OR tracks.`AlbumPath` IS NULL ) AND 
 tracks.`ArtistName` = :artist AND 
 tracksMapping.`FileName` = tracks.`FileName` AND 
@@ -7112,7 +7174,8 @@ FROM
 `Tracks` tracksFromAlbum1 
 WHERE 
 tracksFromAlbum1.`AlbumTitle` = album.`Title` AND 
-tracksFromAlbum1.`AlbumArtistName` IS album.`ArtistName` AND
+(tracksFromAlbum1.`AlbumArtistName` IS album.`ArtistName` OR (tracksFromAlbum1.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracksFromAlbum1.`ArtistName` = album.`ArtistName`)))) AND
 tracksFromAlbum1.`AlbumPath` = album.`AlbumPath` 
 ) AS ArtistsCount, 
 ( 
@@ -7122,7 +7185,8 @@ FROM
 `Tracks` tracksFromAlbum2 
 WHERE 
 tracksFromAlbum2.`AlbumTitle` = album.`Title` AND 
-tracksFromAlbum2.`AlbumArtistName` IS album.`ArtistName` AND
+(tracksFromAlbum2.`AlbumArtistName` IS album.`ArtistName` OR (tracksFromAlbum2.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracksFromAlbum2.`ArtistName` = album.`ArtistName`)))) AND
 tracksFromAlbum2.`AlbumPath` = album.`AlbumPath` 
 ) AS AllArtists, 
 tracks.`AlbumArtistName`, 
@@ -7141,7 +7205,8 @@ FROM
 `Tracks` tracks2 
 WHERE 
 tracks2.`AlbumTitle` = album.`Title` AND 
-tracks2.`AlbumArtistName` IS album.`ArtistName` AND
+(tracks2.`AlbumArtistName` IS album.`ArtistName` OR (tracks2.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracks2.`ArtistName` = album.`ArtistName`)))) AND
 tracks2.`AlbumPath` = album.`AlbumPath` 
 ) as `IsSingleDiscAlbum`, 
 trackGenre.`Name`, 
@@ -7168,7 +7233,8 @@ tracksCover.`HasEmbeddedCover` = 1 AND
 tracksCover.`FileName` = tracks.`FileName` ) OR 
 ( 
 tracksCover.`AlbumTitle` = album.`Title` AND 
-tracksCover.`AlbumArtistName` IS album.`ArtistName` AND
+(tracksCover.`AlbumArtistName` IS album.`ArtistName` OR (tracksCover.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracksCover.`ArtistName` = album.`ArtistName`)))) AND
 tracksCover.`AlbumPath` = album.`AlbumPath` 
 ) 
 ) 
@@ -7177,10 +7243,11 @@ FROM
 `Tracks` tracks, 
 `TracksData` tracksMapping 
 LEFT JOIN 
-`Albums` album 
+AlbumMatches album 
 ON 
 tracks.`AlbumTitle` = album.`Title` AND 
-(tracks.`AlbumArtistName` = album.`ArtistName` OR tracks.`AlbumArtistName` IS NULL ) AND 
+(tracks.`AlbumArtistName` IS album.`ArtistName` OR (tracks.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracks.`ArtistName` = album.`ArtistName`)))) AND 
 tracks.`AlbumPath` = album.`AlbumPath` 
 LEFT JOIN `Composer` trackComposer ON trackComposer.`Name` = tracks.`Composer` 
 LEFT JOIN `Lyricist` trackLyricist ON trackLyricist.`Name` = tracks.`Lyricist` 
@@ -7333,10 +7400,11 @@ FROM
 `Tracks` tracks, 
 `TracksData` tracksMapping 
 LEFT JOIN 
-`Albums` album 
+AlbumMatches album 
 ON 
 tracks.`AlbumTitle` = album.`Title` AND 
-(tracks.`AlbumArtistName` = album.`ArtistName` OR tracks.`AlbumArtistName` IS NULL ) AND 
+(tracks.`AlbumArtistName` IS album.`ArtistName` OR (tracks.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracks.`ArtistName` = album.`ArtistName`)))) AND 
 tracks.`AlbumPath` = album.`AlbumPath` 
 LEFT JOIN `Composer` trackComposer ON trackComposer.`Name` = tracks.`Composer` 
 LEFT JOIN `Lyricist` trackLyricist ON trackLyricist.`Name` = tracks.`Lyricist` 
@@ -7391,7 +7459,8 @@ FROM
 `Tracks` tracksFromAlbum1 
 WHERE 
 tracksFromAlbum1.`AlbumTitle` = album.`Title` AND 
-tracksFromAlbum1.`AlbumArtistName` IS album.`ArtistName` AND
+(tracksFromAlbum1.`AlbumArtistName` IS album.`ArtistName` OR (tracksFromAlbum1.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracksFromAlbum1.`ArtistName` = album.`ArtistName`)))) AND
 tracksFromAlbum1.`AlbumPath` = album.`AlbumPath` 
 ) AS ArtistsCount, 
 ( 
@@ -7401,7 +7470,8 @@ FROM
 `Tracks` tracksFromAlbum2 
 WHERE 
 tracksFromAlbum2.`AlbumTitle` = album.`Title` AND 
-tracksFromAlbum2.`AlbumArtistName` IS album.`ArtistName` AND
+(tracksFromAlbum2.`AlbumArtistName` IS album.`ArtistName` OR (tracksFromAlbum2.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracksFromAlbum2.`ArtistName` = album.`ArtistName`)))) AND
 tracksFromAlbum2.`AlbumPath` = album.`AlbumPath` 
 ) AS AllArtists, 
 tracks.`AlbumArtistName`, 
@@ -7420,7 +7490,8 @@ FROM
 `Tracks` tracks2 
 WHERE 
 tracks2.`AlbumTitle` = album.`Title` AND 
-tracks2.`AlbumArtistName` IS album.`ArtistName` AND
+(tracks2.`AlbumArtistName` IS album.`ArtistName` OR (tracks2.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracks2.`ArtistName` = album.`ArtistName`)))) AND
 tracks2.`AlbumPath` = album.`AlbumPath` 
 ) as `IsSingleDiscAlbum`, 
 trackGenre.`Name`, 
@@ -7447,7 +7518,8 @@ tracksCover.`HasEmbeddedCover` = 1 AND
 tracksCover.`FileName` = tracks.`FileName` ) OR 
 ( 
 tracksCover.`AlbumTitle` = album.`Title` AND 
-tracksCover.`AlbumArtistName` IS album.`ArtistName` AND
+(tracksCover.`AlbumArtistName` IS album.`ArtistName` OR (tracksCover.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracksCover.`ArtistName` = album.`ArtistName`)))) AND
 tracksCover.`AlbumPath` = album.`AlbumPath` 
 ) 
 ) 
@@ -7456,10 +7528,11 @@ FROM
 `Tracks` tracks, 
 `TracksData` tracksMapping 
 LEFT JOIN 
-`Albums` album 
+AlbumMatches album 
 ON 
 tracks.`AlbumTitle` = album.`Title` AND 
-(tracks.`AlbumArtistName` = album.`ArtistName` OR tracks.`AlbumArtistName` IS NULL ) AND 
+(tracks.`AlbumArtistName` IS album.`ArtistName` OR (tracks.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracks.`ArtistName` = album.`ArtistName`)))) AND 
 tracks.`AlbumPath` = album.`AlbumPath` 
 LEFT JOIN `Composer` trackComposer ON trackComposer.`Name` = tracks.`Composer` 
 LEFT JOIN `Lyricist` trackLyricist ON trackLyricist.`Name` = tracks.`Lyricist` 
