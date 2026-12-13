@@ -54,7 +54,7 @@ public Q_SLOTS:
 
     void trackByNameInList(const QVariant &title, const QVariant &artist, const QVariant &album, const QVariant &trackNumber, const QVariant &discNumber);
 
-    void artistSelectionRequested(qulonglong token, const QString &title, const QList<qulonglong> &orderedIds, bool trackRows);
+    void artistSelectionRequested(qulonglong token, const QString &title, const QList<qulonglong> &orderedIds, bool trackRows, const QStringList &filters, bool matchRecordings);
     void artistSelectionCancelled(qulonglong token);
     void newEntryInList(qulonglong newDatabaseId,
                         const QString &entryTitle,

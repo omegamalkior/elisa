@@ -440,7 +440,7 @@ void MediaPlayList::enqueueMultipleEntries(const DataTypes::EntryDataList &entri
     endInsertRows();
 }
 
-void MediaPlayList::requestArtistSelection(const QString &title, const QList<qulonglong> &orderedIds, bool trackRows)
+void MediaPlayList::requestArtistSelection(const QString &title, const QList<qulonglong> &orderedIds, bool trackRows, const QStringList &filters, bool matchRecordings)
 {
     // Superseding a pending request must discard only its placeholder.
     if (d->pendingArtist) {
@@ -462,7 +462,7 @@ void MediaPlayList::requestArtistSelection(const QString &title, const QList<qul
     d->mData.push_back(entry);
     d->mTrackData.push_back({});
     endInsertRows();
-    Q_EMIT artistSelectionRequested(token, title, orderedIds, trackRows);
+    Q_EMIT artistSelectionRequested(token, title, orderedIds, trackRows, filters, matchRecordings);
 }
 
 void MediaPlayList::clearPlayList()

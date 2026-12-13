@@ -878,15 +878,16 @@ void MediaPlayListProxyModel::enqueue(const DataTypes::EntryDataList &newEntries
     }
 
 #ifdef ELISA_ARTIST_MATCHING
-    if (enqueueMode == ElisaUtils::ReplacePlayList && triggerPlay == ElisaUtils::TriggerPlay
-        && Elisa::ElisaConfiguration::self()->matchArtistRecordings()) {
+    if (enqueueMode == ElisaUtils::ReplacePlayList && triggerPlay == ElisaUtils::TriggerPlay) {
+        const bool match = Elisa::ElisaConfiguration::self()->matchArtistRecordings();
         const auto &first = newEntries.constFirst();
-        if (newEntries.size() == 1 && first.musicData.elementType() == ElisaUtils::Artist && !first.title.isEmpty()) {
+        if (match && newEntries.size() == 1 && first.musicData.elementType() == ElisaUtils::Artist && !first.title.isEmpty()) {
             d->mPlayListModel->requestArtistSelection(first.title, {});
             return;
         }
         const auto type = first.musicData.elementType();
         if (first.artistViewBatch && (type == ElisaUtils::Album || type == ElisaUtils::Track)) {
+            const auto filters = first.musicData.value(DataTypes::ContainerDataRole).toStringList();
             QList<qulonglong> orderedIds;
             for (const auto &entry : newEntries) {
                 if (!entry.artistViewBatch || entry.musicData.elementType() != type || !entry.musicData.databaseId()) {
@@ -894,8 +895,8 @@ void MediaPlayListProxyModel::enqueue(const DataTypes::EntryDataList &newEntries
                 }
                 orderedIds.append(entry.musicData.databaseId());
             }
-            if (orderedIds.size() == newEntries.size()) {
-                d->mPlayListModel->requestArtistSelection(first.title, orderedIds, type == ElisaUtils::Track);
+            if (orderedIds.size() == newEntries.size() && (match || !filters.isEmpty())) {
+                d->mPlayListModel->requestArtistSelection(first.title, orderedIds, type == ElisaUtils::Track, filters, match);
                 return;
             }
         }

@@ -318,15 +318,30 @@ void TracksListener::artistSelectionCancelled(qulonglong token)
 #endif
 }
 
-void TracksListener::artistSelectionRequested(qulonglong token, const QString &title, const QList<qulonglong> &orderedIds, bool trackRows)
+void TracksListener::artistSelectionRequested(qulonglong token, const QString &title, const QList<qulonglong> &orderedIds, bool trackRows, const QStringList &filters, bool matchRecordings)
 {
     // Read Qt SQL objects only on the database thread. The toolbar supplies
     // displayed album or track IDs in view order. An artist card uses the artist query.
-    const auto load = [this, orderedIds, trackRows, title]() {
+    const auto load = [this, orderedIds, trackRows, title, filters]() {
         if (orderedIds.isEmpty()) {
             return d->mDatabase->tracksDataFromAuthor(title);
         }
         ListTrackDataType ordered;
+        if (!trackRows && !filters.isEmpty()) {
+            // Use only the tracks counted by this artist page. Direct album
+            // playback deliberately bypasses the page's artist and genre.
+            const auto tracks = filters.size() == 1
+                ? d->mDatabase->tracksDataFromAuthor(filters.first())
+                : d->mDatabase->tracksDataFromGenreAndAuthor(filters.at(1), filters.first());
+            QHash<qulonglong, ListTrackDataType> albums;
+            for (const auto &track : tracks) {
+                albums[track.albumId()].append(track);
+            }
+            for (const auto id : orderedIds) {
+                ordered.append(albums.value(id));
+            }
+            return ordered;
+        }
         // A request contains either album IDs or track IDs. Reuse a repeated
         // row's expansion only within this snapshot, keeping its display order.
         // Audio equality is still checked separately by the matching worker.
@@ -357,8 +372,10 @@ void TracksListener::artistSelectionRequested(qulonglong token, const QString &t
         Q_EMIT tracksListAdded(token, title, ElisaUtils::Container, tracks);
     };
     const auto tracks = load();
-#ifdef ELISA_ARTIST_MATCHING
-    if (tracks.size() > 1) {
+#ifndef ELISA_ARTIST_MATCHING
+    Q_UNUSED(matchRecordings)
+#else
+    if (matchRecordings && tracks.size() > 1) {
         auto *watcher = new QFutureWatcher<ListTrackDataType>(this);
         const auto stop = std::make_shared<std::atomic_bool>(false);
         d->pending.insert(token, stop);

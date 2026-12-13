@@ -241,4 +241,37 @@ int main(int argc,char **argv) {
         VERIFY(db.allAlbumsData().size()==6);
         qInfo()<<"Reverse scan, reindex, conflicting disc and edition, removal passed";
     }
+
+    // Two guests share a compilation. Direct playback keeps both songs,
+    // but the artist toolbar must honor the selected guest or genre.
+    for (int i : {12, 13}) {
+        auto t = tracks[7];
+        const auto path = tmp.filePath(QString::number(i) + u".flac"_s);
+        VERIFY(QFile::copy(t.resourceURI().toLocalFile(), path));
+        t[DataTypes::ResourceRole] = QUrl::fromLocalFile(path);
+        t[DataTypes::AlbumRole] = u"Shared release"_s;
+        t[DataTypes::AlbumArtistRole] = u"Host"_s;
+        t[DataTypes::ArtistRole] = i == 12 ? u"First Guest"_s : u"Second Guest"_s;
+        t[DataTypes::GenreRole] = i == 12 ? u"Jazz"_s : u"Rock"_s;
+        t[DataTypes::TrackNumberRole] = i - 11;
+        db.insertTracksList({t});
+    }
+    for (bool filter : {false, true}) {
+        db.setUseAlbumArtistInArtistsView(filter);
+        for (bool matching : {false, true}) {
+            cfg->setMatchArtistRecordings(matching);
+            const auto visible = db.allAlbumsDataByArtist(u"First Guest"_s);
+            VERIFY(visible.size() == 1);
+            const auto album = visible.first();
+            VERIFY(album.value(DataTypes::TracksCountRole).toInt() == 1);
+            play({{album, album.title(), {}, true}});
+            VERIFY(check({12}));
+            play({{album, album.title(), {}, false}});
+            VERIFY(check({12,13}));
+            const auto jazz = db.allAlbumsDataByGenreAndArtist(u"Jazz"_s, u"Host"_s);
+            VERIFY(jazz.size() == 1);
+            play({{jazz.first(), jazz.first().title(), {}, true}});
+            VERIFY(check({12}));
+        }
+    }
 }

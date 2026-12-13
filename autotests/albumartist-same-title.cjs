@@ -212,3 +212,30 @@ test('Detached history stays available without restoring a phantom track', () =>
         db.exec('ROLLBACK TO detached_history; RELEASE detached_history');
     }
 });
+
+test('Tied disc and track positions use the same title and file order everywhere', () => {
+    db.exec('SAVEPOINT tied_positions');
+    try {
+        db.exec(`
+            INSERT INTO Albums VALUES (31,'Ties','Tied','/ties','');
+            INSERT INTO Tracks(ID,Title,ArtistName,AlbumArtistName,AlbumTitle,AlbumPath,Genre,FileName,TrackNumber)
+            VALUES (31,'Z','Tied','Tied','Ties','/ties','Jazz','z.flac',1),
+                   (32,'A','Tied','Tied','Ties','/ties','Jazz','b.flac',1),
+                   (33,'A','Tied','Tied','Ties','/ties','Jazz','a.flac',1);
+            INSERT INTO TracksData(FileName) SELECT FileName FROM Tracks WHERE ID>=31;
+        `);
+        const expected = [33,32,31];
+        for (const member of ['mSelectTrackIdQuery','mSelectTrackQuery']) {
+            assert.deepEqual(query(member)({albumId:31}).map(r => r[0]), expected);
+        }
+        for (const filtered of [true,false]) {
+            const mode = filtered ? 'AlbumArtist' : 'Artist';
+            for (const genre of ['', 'Jazz']) {
+                const rows = query('mSelectTracksFrom' + mode + (genre ? 'AndGenre' : ''), filtered);
+                assert.deepEqual(rows({artistName:'Tied', ...(genre && {genre})}).map(r => r[0]), expected);
+            }
+        }
+    } finally {
+        db.exec('ROLLBACK TO tied_positions; RELEASE tied_positions');
+    }
+});

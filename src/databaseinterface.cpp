@@ -832,6 +832,9 @@ DataTypes::ListAlbumDataType DatabaseInterface::allAlbumsDataByGenreAndArtist(co
     albumsQuery.bindValue(QStringLiteral(":genreFilter"), genre);
 
     result = internalAllAlbumsPartialData(albumsQuery);
+    for (auto &album : result) {
+        album[DataTypes::ContainerDataRole] = QStringList{artist, genre};
+    }
 
     transactionResult = finishTransaction();
     if (!transactionResult) {
@@ -866,6 +869,9 @@ DataTypes::ListAlbumDataType DatabaseInterface::allAlbumsDataByArtist(const QStr
     if (useAlbumArtist && result.isEmpty()) {
         d->mSelectAllAlbumsShortWithArtistFilterQuery.bindValue(QStringLiteral(":artistFilter"), artist);
         result = internalAllAlbumsPartialData(d->mSelectAllAlbumsShortWithArtistFilterQuery);
+    }
+    for (auto &album : result) {
+        album[DataTypes::ContainerDataRole] = QStringList{artist};
     }
 
     transactionResult = finishTransaction();
@@ -1088,6 +1094,17 @@ DataTypes::ListTrackDataType DatabaseInterface::tracksDataFromAuthor(const QStri
     }
 
     allTracks = internalTracksFromAuthor(ArtistName);
+    // Mirror the guest-only fallback in allAlbumsDataByArtist.
+    if (allTracks.isEmpty() && useAlbumArtistInArtistsView()) {
+        auto &query = d->mSelectTracksFromArtist;
+        query.bindValue(QStringLiteral(":artistName"), ArtistName);
+        if (execQuery(query)) {
+            while (query.next()) {
+                allTracks.append(buildTrackDataFromDatabaseRecord(query.record()));
+            }
+        }
+        query.finish();
+    }
 
     transactionResult = finishTransaction();
     if (!transactionResult) {
@@ -5727,7 +5744,9 @@ tracks.`Priority` = (
      tracks.`AlbumPath` IS tracks2.`AlbumPath`
 )
 ORDER BY (CASE WHEN IFNULL(tracks.`DiscNumber`, 0) < 1 THEN 1 ELSE tracks.`DiscNumber` END) ASC, 
-tracks.`TrackNumber` ASC
+tracks.`TrackNumber` ASC,
+tracks.`Title` ASC,
+tracks.`FileName` ASC
 )"_s;
 
         auto result = prepareQuery(d->mSelectTrackQuery, selectTrackQueryText);
@@ -5774,7 +5793,9 @@ tracks.`Priority` = (
      tracks.`AlbumPath` IS tracks2.`AlbumPath`
 )
 ORDER BY (CASE WHEN IFNULL(tracks.`DiscNumber`, 0) < 1 THEN 1 ELSE tracks.`DiscNumber` END) ASC, 
-tracks.`TrackNumber` ASC
+tracks.`TrackNumber` ASC,
+tracks.`Title` ASC,
+tracks.`FileName` ASC
 )"_s;
 
         auto result = prepareQuery(d->mSelectTrackIdQuery, selectTrackQueryText);
@@ -7275,8 +7296,9 @@ album.`Title` ASC,
 album.`AlbumPath` ASC,
 album.`ID` ASC,
 (CASE WHEN IFNULL(tracks.`DiscNumber`, 0) < 1 THEN 1 ELSE tracks.`DiscNumber` END) ASC, 
-tracks.`TrackNumber` ASC, 
-tracks.`Title` ASC
+tracks.`TrackNumber` ASC,
+tracks.`Title` ASC,
+tracks.`FileName` ASC
 
 )"_s;
 
@@ -7430,8 +7452,9 @@ tracks.`Priority` = (
 ORDER BY 
 album.`Title` ASC, 
 (CASE WHEN IFNULL(tracks.`DiscNumber`, 0) < 1 THEN 1 ELSE tracks.`DiscNumber` END) ASC, 
-tracks.`TrackNumber` ASC, 
-tracks.`Title` ASC
+tracks.`TrackNumber` ASC,
+tracks.`Title` ASC,
+tracks.`FileName` ASC
 
 )"_s;
 
@@ -7561,8 +7584,9 @@ album.`Title` ASC,
 album.`AlbumPath` ASC,
 album.`ID` ASC,
 (CASE WHEN IFNULL(tracks.`DiscNumber`, 0) < 1 THEN 1 ELSE tracks.`DiscNumber` END) ASC, 
-tracks.`TrackNumber` ASC, 
-tracks.`Title` ASC
+tracks.`TrackNumber` ASC,
+tracks.`Title` ASC,
+tracks.`FileName` ASC
 
 )"_s;
 
