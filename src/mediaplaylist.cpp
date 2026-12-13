@@ -270,6 +270,9 @@ bool MediaPlayList::setData(const QModelIndex &index, const QVariant &value, int
 
 bool MediaPlayList::removeRows(int row, int count, const QModelIndex &parent)
 {
+    if (parent.isValid() || row < 0 || count <= 0 || row > rowCount() - count) {
+        return false;
+    }
     if (d->pendingArtist) {
         for (int i = row; i < row + count; ++i) {
             if (d->mData.at(i).mEntryType == ElisaUtils::Container && d->mData.at(i).mId == d->pendingArtist) {
@@ -280,10 +283,8 @@ bool MediaPlayList::removeRows(int row, int count, const QModelIndex &parent)
     }
     beginRemoveRows(parent, row, row + count - 1);
 
-    for (int i = row, cpt = 0; cpt < count; ++i, ++cpt) {
-        d->mData.removeAt(i);
-        d->mTrackData.removeAt(i);
-    }
+    d->mData.remove(row, count);
+    d->mTrackData.remove(row, count);
     endRemoveRows();
 
     return true;
@@ -441,6 +442,16 @@ void MediaPlayList::enqueueMultipleEntries(const DataTypes::EntryDataList &entri
 
 void MediaPlayList::requestArtistSelection(const QString &title, const QList<qulonglong> &orderedIds, bool trackRows)
 {
+    // Superseding a pending request must discard only its placeholder.
+    if (d->pendingArtist) {
+        for (int row = 0; row < d->mData.size(); ++row) {
+            const auto &entry = d->mData.at(row);
+            if (entry.mEntryType == ElisaUtils::Container && entry.mId == d->pendingArtist) {
+                removeRows(row, 1);
+                break;
+            }
+        }
+    }
     // Reserve the insertion point while the database and worker threads run.
     // Each request gets a unique token, so a stale reply cannot replace a newer queue.
     static std::atomic<qulonglong> nextToken{1};
@@ -516,15 +527,22 @@ void MediaPlayList::tracksListAdded(qulonglong newDatabaseId,
             return;
         }
         d->pendingArtist = 0;
-        if (tracks.isEmpty()) {
-            for (int i = 0; i < d->mData.size(); ++i) {
-                const auto &entry = d->mData.at(i);
-                if (entry.mEntryType == ElisaUtils::Container && entry.mId == newDatabaseId) {
-                    removeRows(i, 1, {});
-                    break;
-                }
+        // Keep the previous queue playable through matching. Commit only a
+        // nonempty result, preserving anything appended after the placeholder.
+        for (int row = 0; row < d->mData.size(); ++row) {
+            const auto &entry = d->mData.at(row);
+            if (entry.mEntryType != ElisaUtils::Container || entry.mId != newDatabaseId) {
+                continue;
             }
-            return;
+            if (tracks.isEmpty()) {
+                removeRows(row, 1);
+                return;
+            }
+            Q_EMIT artistSelectionReady(row > 0);
+            if (row > 0) {
+                removeRows(0, row);
+            }
+            break;
         }
     }
     if (tracks.isEmpty()) {

@@ -126,6 +126,7 @@ Q_SIGNALS:
     void newTrackByNameInList(const QVariant &title, const QVariant &artist, const QVariant &album, const QVariant &trackNumber, const QVariant &discNumber);
 
     void artistSelectionRequested(qulonglong token, const QString &title, const QList<qulonglong> &orderedIds, bool trackRows);
+    void artistSelectionReady(bool replacing);
     void artistSelectionCancelled(qulonglong token);
     void newEntryInList(qulonglong newDatabaseId,
                         const QString &entryTitle,

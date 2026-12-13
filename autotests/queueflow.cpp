@@ -150,6 +150,25 @@ int main(int argc,char **argv) {
         auto standard=entries[1],deluxe=entries[3];
         standard.artistViewBatch=deluxe.artistViewBatch=false;
         play({standard}); VERIFY(check({1,2}));
+        if (app.arguments().contains(u"--cancel"_s)) {
+            // Keep a real queue while a large batch of recordings is pending.
+            DataTypes::EntryDataList longBatch;
+            for (int i = 0; i < 128; ++i) longBatch.append(reversed);
+            int started = 0;
+            auto connection = QObject::connect(&proxy, &MediaPlayListProxyModel::requestPlay, [&]{ ++started; });
+            play(longBatch);
+            QCoreApplication::sendPostedEvents(&listener, QEvent::MetaCall);
+            qInfo() << "before cancel" << list.rowCount();
+            VERIFY(list.removeRows(list.rowCount() - 1, 1));
+            VERIFY(check({1,2}));
+            VERIFY(started == 0);
+            play(artistCard);
+            play(artistCard);
+            VERIFY(check(unique));
+            VERIFY(started == 1);
+            QObject::disconnect(connection);
+            play({standard}); VERIFY(check({1,2}));
+        }
         play(artistCard); play({deluxe}); VERIFY(check({3,4,9,10}));
         play(artistCard); list.clearPlayList(); VERIFY(check({}));
         QStandardItemModel rows;
@@ -208,7 +227,12 @@ int main(int argc,char **argv) {
         VERIFY(setEdition(nullptr));
         db.insertTracksList({tracks[2]});
         VERIFY(checkSets(6));
-        VERIFY(QFile::remove(path));
+        if (app.arguments().contains(u"--vanished"_s)) {
+            const auto folder = QFileInfo(path).absolutePath();
+            VERIFY(QDir{}.rename(folder, folder + u"-moved"_s));
+        } else {
+            VERIFY(QFile::remove(path));
+        }
         db.removeTracksList({tracks[2].resourceURI()});
         VERIFY(checkSets(6));
         VERIFY(db.allTracksData().size()==10);
