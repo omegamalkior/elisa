@@ -4256,7 +4256,7 @@ tracks.`AlbumTitle` = album.`Title` AND
     (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracks.`ArtistName` = album.`ArtistName`)))) AND
 tracks.`AlbumPath` = album.`AlbumPath` 
 GROUP BY album.`ID`, album.`Title`, album.`AlbumPath` 
-ORDER BY album.`Title` COLLATE NOCASE
+ORDER BY album.`Title` COLLATE NOCASE, album.`AlbumPath`, album.`ID`
 )"_s;
 
         auto result = prepareQuery(d->mSelectAllAlbumsShortQuery, selectAllAlbumsText);
@@ -4363,7 +4363,7 @@ EXISTS (
 ) 
 GROUP BY album.`ID`, album.`Title`, album.`AlbumPath` 
 HAVING TracksCount > 0
-ORDER BY album.`Title` COLLATE NOCASE
+ORDER BY album.`Title` COLLATE NOCASE, album.`AlbumPath`, album.`ID`
 )"_s;
 
         auto result = prepareQuery(d->mSelectAllAlbumsShortWithGenreArtistFilterQuery, selectAllAlbumsText);
@@ -4486,7 +4486,7 @@ EXISTS (
   (tracks2.`ArtistName` = :artistFilter OR tracks2.`AlbumArtistName` = :artistFilter) 
 ) 
 GROUP BY album.`ID`, album.`Title`, album.`AlbumPath` 
-ORDER BY album.`Title` COLLATE NOCASE
+ORDER BY album.`Title` COLLATE NOCASE, album.`AlbumPath`, album.`ID`
 )"_s;
 
         auto result = prepareQuery(d->mSelectAllAlbumsShortWithArtistFilterQuery, selectAllAlbumsText);
@@ -7292,7 +7292,7 @@ tracks.`Priority` = (
      tracks.`AlbumPath` IS tracks2.`AlbumPath`
 )
 ORDER BY 
-album.`Title` ASC, 
+album.`Title` COLLATE NOCASE ASC,
 album.`AlbumPath` ASC,
 album.`ID` ASC,
 (CASE WHEN IFNULL(tracks.`DiscNumber`, 0) < 1 THEN 1 ELSE tracks.`DiscNumber` END) ASC, 
@@ -7580,7 +7580,7 @@ tracks.`Priority` = (
      tracks.`AlbumPath` IS tracks2.`AlbumPath`
 )
 ORDER BY 
-album.`Title` ASC, 
+album.`Title` COLLATE NOCASE ASC,
 album.`AlbumPath` ASC,
 album.`ID` ASC,
 (CASE WHEN IFNULL(tracks.`DiscNumber`, 0) < 1 THEN 1 ELSE tracks.`DiscNumber` END) ASC, 

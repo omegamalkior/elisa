@@ -22,6 +22,7 @@ using namespace Qt::StringLiterals;
 #include "models/gridviewproxymodel.h"
 #include <QStandardItemModel>
 struct TestGrid : GridViewProxyModel {
+    using GridViewProxyModel::lessThan;
     void drain() { mThreadPool.waitForDone(); QCoreApplication::processEvents(); }
 };
 #define VERIFY(x) do { if (!(x)) { qWarning()<<"failed"<<__LINE__<<#x; return 1; } } while(0)
@@ -88,6 +89,10 @@ int main(int argc,char **argv) {
     QObject::connect(&list,&MediaPlayList::artistSelectionRequested,&listener,&TracksListener::artistSelectionRequested,delivery);
     QObject::connect(&list,&MediaPlayList::artistSelectionCancelled,&listener,&TracksListener::artistSelectionCancelled,delivery);
     QObject::connect(&list,&MediaPlayList::newEntryInList,&listener,&TracksListener::newEntryInList,delivery);
+
+    QObject::connect(&db, &DatabaseInterface::tracksAdded, &listener, &TracksListener::tracksAdded);
+    QObject::connect(&db, &DatabaseInterface::trackModified, &listener, &TracksListener::trackModified);
+    QObject::connect(&db, &DatabaseInterface::trackRemoved, &listener, &TracksListener::trackRemoved);
     auto ids=[&](const auto &rows){
         QList<int> out;
         for (const auto &row:rows) out<<QFileInfo(row.resourceURI().toLocalFile()).baseName().toInt();
@@ -95,10 +100,12 @@ int main(int argc,char **argv) {
     };
     auto check=[&](const QList<int>& expected){
         // Drain the database request, worker completion and playlist reply in order.
-        QCoreApplication::sendPostedEvents(&listener, QEvent::MetaCall);
-        QThreadPool::globalInstance()->waitForDone();
-        QCoreApplication::processEvents();
-        QCoreApplication::sendPostedEvents(&list, QEvent::MetaCall);
+        for (int round = 0; round < 3; ++round) {
+            QCoreApplication::sendPostedEvents(&listener, QEvent::MetaCall);
+            QThreadPool::globalInstance()->waitForDone();
+            QCoreApplication::processEvents();
+            QCoreApplication::sendPostedEvents(&list, QEvent::MetaCall);
+        }
         QList<int> result;
         for(int i=0;i<list.rowCount();++i) {
             auto url=list.index(i,0).data(MediaPlayList::ResourceRole).toUrl();
@@ -141,6 +148,117 @@ int main(int argc,char **argv) {
             seen.insert(key);
         }
         play(artistCard); VERIFY(check(unique));
+        if (app.arguments().contains(u"--batch"_s)) {
+            // A re-index delivers tracks in batches. Every registered ID must
+            // reach the playlist, even when no name lookups are outstanding.
+            QList<qulonglong> received;
+            const auto notice = QObject::connect(&listener, &TracksListener::trackHasChanged,
+                [&](const auto &track) { received << track.databaseId(); });
+            listener.tracksAdded({all.first(), all.last()});
+            QObject::disconnect(notice);
+            qInfo() << "reindexed" << received;
+            VERIFY(received == QList<qulonglong>({all.first().databaseId(), all.last().databaseId()}));
+        }
+        if (app.arguments().contains(u"--count"_s)) {
+            QStandardItemModel albums;
+            QStandardItemModel next;
+            TestGrid view;
+            view.setSourceModel(&albums);
+            int shown = view.tracksCount();
+            auto changed = QObject::connect(&view, &GridViewProxyModel::tracksCountChanged, [&] {
+                shown = view.tracksCount();
+            });
+            auto row = [&](int i) {
+                auto *item = new QStandardItem(entries[i].title);
+                item->setData(entries[i].musicData.value(DataTypes::TracksCountRole), DataTypes::TracksCountRole);
+                return item;
+            };
+            albums.appendRow(row(1));
+            albums.appendRow(row(3));
+            qInfo() << "All tracks" << shown << "actual" << view.tracksCount();
+            VERIFY(shown == 6);
+            view.setFilterText(u"hidden"_s);
+            VERIFY(view.rowCount() == 0);
+            albums.item(1)->setData(3, DataTypes::TracksCountRole);
+            VERIFY(shown == 5);
+            albums.removeRow(1);
+            VERIFY(shown == 2);
+            albums.clear();
+            VERIFY(shown == 0);
+            next.appendRow(row(3));
+            view.setSourceModel(&next);
+            VERIFY(shown == 4);
+            shown = -1;
+            albums.appendRow(row(1));
+            VERIFY(shown == -1);
+            view.setSourceModel(nullptr);
+            VERIFY(shown == 0);
+            QObject::disconnect(changed);
+        }
+        if (app.arguments().contains(u"--sort"_s)) {
+            QStandardItemModel tied;
+            for (int i : {1, 3}) {
+                auto *row = new QStandardItem(entries[i].title);
+                row->setData(QVariant::fromValue(entries[i].musicData), DataTypes::FullDataRole);
+                row->setData(i, DataTypes::DatabaseIdRole);
+                tied.appendRow(row);
+            }
+            TestGrid view;
+            view.setSourceModel(&tied);
+            view.setPlayList(&proxy);
+            for (auto order : {Qt::AscendingOrder, Qt::DescendingOrder, Qt::AscendingOrder}) {
+                view.sort(0, order);
+                auto left = tied.index(0, 0);
+                auto right = tied.index(1, 0);
+                qInfo() << "ties" << order << view.lessThan(left, left) << view.lessThan(left, right) << view.lessThan(right, left)
+                        << view.index(0, 0).data(DataTypes::DatabaseIdRole).toInt();
+                VERIFY(!view.lessThan(left, left));
+                VERIFY(!view.lessThan(left, right) && !view.lessThan(right, left));
+                VERIFY(view.index(0, 0).data(DataTypes::DatabaseIdRole).toInt() == 1);
+                view.playArtistView();
+                view.drain();
+                VERIFY(check({1, 2, 9}));
+            }
+        }
+        if (app.arguments().contains(u"--order"_s)) {
+            QList<int> byAlbum;
+            for (const auto &album : available) byAlbum.append(ids(db.albumData(album.databaseId())));
+            qInfo() << "artist vs grid" << original << byAlbum;
+            VERIFY(original == byAlbum);
+        }
+        if (app.arguments().contains(u"--rescan"_s)) {
+            // Change the SQL result after dispatch and before the asynchronous
+            // match is delivered, even when the worker has already finished.
+            auto extra = tracks[8];
+            const auto path = tmp.filePath(u"Hits/11.flac"_s);
+            VERIFY(QFile::copy(extra.resourceURI().toLocalFile(), path));
+            extra[DataTypes::ResourceRole] = QUrl::fromLocalFile(path);
+            extra[DataTypes::TrackNumberRole] = 2;
+            extra[DataTypes::TitleRole] = u"New track"_s;
+            play(artistCard);
+            QCoreApplication::sendPostedEvents(&listener, QEvent::MetaCall);
+            db.insertTracksList({extra});
+            VERIFY(db.allTracksData().size() == 12);
+            auto refreshed = unique;
+            refreshed.append(11);
+            VERIFY(check(refreshed));
+            // Replacing a refreshed selection must also cancel a second pass.
+            play(artistCard);
+            QCoreApplication::sendPostedEvents(&listener, QEvent::MetaCall);
+            db.removeTracksList({extra.resourceURI()});
+            QThreadPool::globalInstance()->waitForDone();
+            QCoreApplication::processEvents();
+            auto direct = entries[1];
+            direct.artistViewBatch = false;
+            play({direct});
+            VERIFY(check({1,2}));
+            db.insertTracksList({extra});
+            play(artistCard);
+            QCoreApplication::sendPostedEvents(&listener, QEvent::MetaCall);
+            db.removeTracksList({extra.resourceURI()});
+            VERIFY(QFile::remove(path));
+            VERIFY(check(unique));
+        }
         play({entries[0],entries[1],entries[3],entries[5],entries[6],entries[8]});
         VERIFY(check({0,2,9,5,6}));
         play({entries[3],entries[1],entries[0]}); VERIFY(check({3,4,9}));

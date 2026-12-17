@@ -10,11 +10,34 @@
 #include "datatypes.h"
 #include "elisautils.h"
 
+#include <utility>
+
 
 GridViewProxyModel::GridViewProxyModel(QObject *parent) : AbstractMediaProxyModel(parent)
 {
     setSortRole(Qt::DisplayRole);
     setSortCaseSensitivity(Qt::CaseInsensitive);
+
+    // The "All tracks" link opens the entire artist, including albums
+    // hidden by a search. Observe the source rather than the filtered rows.
+    connect(this, &QAbstractProxyModel::sourceModelChanged, this, [this, links = QList<QMetaObject::Connection>{}]() mutable {
+        for (const auto &link : std::as_const(links)) {
+            disconnect(link);
+        }
+        links.clear();
+        if (auto *model = sourceModel()) {
+            links << connect(model, &QAbstractItemModel::rowsInserted, this, &GridViewProxyModel::tracksCountChanged)
+                  << connect(model, &QAbstractItemModel::rowsRemoved, this, &GridViewProxyModel::tracksCountChanged)
+                  << connect(model, &QAbstractItemModel::modelReset, this, &GridViewProxyModel::tracksCountChanged)
+                  << connect(model, &QAbstractItemModel::dataChanged, this,
+                             [this](const QModelIndex &, const QModelIndex &, const QList<int> &roles) {
+                if (roles.isEmpty() || roles.contains(DataTypes::TracksCountRole)) {
+                    Q_EMIT tracksCountChanged();
+                }
+            });
+        }
+        Q_EMIT tracksCountChanged();
+    });
 }
 
 GridViewProxyModel::~GridViewProxyModel() = default;
@@ -77,34 +100,33 @@ bool GridViewProxyModel::filterAcceptsRow(int source_row, const QModelIndex &sou
 
 bool GridViewProxyModel::lessThan(const QModelIndex &source_left, const QModelIndex &source_right) const
 {
-    bool isLessThan;
+    const auto *model = sourceModel();
+    const auto role = sortRole();
+    const auto left = model->data(source_left, role);
+    const auto right = model->data(source_right, role);
 
-    QAbstractItemModel *srcModel = sourceModel();
-    int sr = sortRole();
-    QVariant leftData = srcModel->data(source_left, sr);
-    QVariant rightData = srcModel->data(source_right, sr);
-
-    // Fallback to default implementation when keys are different
-    if (leftData.typeId() != rightData.typeId() || leftData != rightData)
+    if (left.typeId() != right.typeId() || left != right) {
         return QSortFilterProxyModel::lessThan(source_left, source_right);
-
-    // Primary sort keys are equal: use album ID as secondary sort key
-    int leftAlbumId = srcModel->data(source_left, DataTypes::AlbumIdRole).toInt();
-    int rightAlbumId = srcModel->data(source_right, DataTypes::AlbumIdRole).toInt();
-    if (leftAlbumId != rightAlbumId) {
-        isLessThan = (leftAlbumId < rightAlbumId);
-    } else {
-        // Secondary keys are equal: use track number as tertiary sort key
-        int leftTrackNumber = srcModel->data(source_left, DataTypes::TrackNumberRole).toInt();
-        int rightTrackNumber = srcModel->data(source_right, DataTypes::TrackNumberRole).toInt();
-        isLessThan = (leftTrackNumber < rightTrackNumber);
     }
 
-    return (sortOrder() == Qt::AscendingOrder) ? isLessThan : !isLessThan;
+    // Qt swaps the arguments for descending order. Keep secondary order
+    // ascending in either direction and leave equal editions in source order.
+    const auto leftAlbum = model->data(source_left, DataTypes::AlbumIdRole).toULongLong();
+    const auto rightAlbum = model->data(source_right, DataTypes::AlbumIdRole).toULongLong();
+    if (leftAlbum != rightAlbum) {
+        return sortOrder() == Qt::AscendingOrder ? leftAlbum < rightAlbum : leftAlbum > rightAlbum;
+    }
+
+    const auto leftTrack = model->data(source_left, DataTypes::TrackNumberRole).toInt();
+    const auto rightTrack = model->data(source_right, DataTypes::TrackNumberRole).toInt();
+    return sortOrder() == Qt::AscendingOrder ? leftTrack < rightTrack : leftTrack > rightTrack;
 }
 
 int GridViewProxyModel::tracksCount() const
 {
+    if (!sourceModel()) {
+        return 0;
+    }
     int count = 0;
 
     for (int rowIndex = 0, maxRowCount = sourceModel()->rowCount(); rowIndex < maxRowCount; ++rowIndex) {

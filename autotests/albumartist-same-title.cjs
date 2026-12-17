@@ -239,3 +239,39 @@ test('Tied disc and track positions use the same title and file order everywhere
         db.exec('ROLLBACK TO tied_positions; RELEASE tied_positions');
     }
 });
+
+test('Artist cards, album lists and genre pages keep the same edition order after reimport', () => {
+    db.exec('SAVEPOINT edition_order');
+    try {
+        const albums = [
+            ['Zeta', '/last', 43],
+            ['a song', '/first', 42],
+            ['Music \u266b', '/music/Standard', 41],
+            ['Music \u266b', '/music/Deluxe', 40],
+        ];
+        for (const reversed of [false,true]) {
+            for (const [index, [title, path, id]] of (reversed ? [...albums].reverse() : albums).entries()) {
+                db.prepare('INSERT INTO Albums VALUES (?,?,NULL,?,?)').run(40 + index, title, path, '');
+                db.prepare('INSERT INTO Tracks(ID,Title,ArtistName,AlbumArtistName,AlbumTitle,AlbumPath,Genre,FileName,TrackNumber) VALUES (?,?,?,NULL,?,?,?,?,1)')
+                    .run(id, 'Intro', '\u00c9cho', title, path, 'Pop', path + '/intro.flac');
+                db.prepare('INSERT INTO TracksData(FileName) VALUES (?)').run(path + '/intro.flac');
+            }
+            const expected = [42,40,41,43];
+            for (const filtered of [false,true]) {
+                const mode = filtered ? 'AlbumArtist' : 'Artist';
+                for (const genre of ['', 'Pop']) {
+                    const grid = query('mSelectAllAlbumsShortWith' + (genre ? 'Genre' : '') + mode + 'FilterQuery', filtered);
+                    const rows = grid({artistFilter:'\u00c9cho', ...(genre && {genreFilter:genre})});
+                    const queue = query('mSelectTracksFrom' + mode + (genre ? 'AndGenre' : ''), filtered);
+                    const direct = query('mSelectTrackIdQuery');
+                    assert.deepEqual(rows.map(r => r[12]), [1,1,1,1]);
+                    assert.deepEqual(rows.flatMap(r => direct({albumId:r[0]}).map(t => t[0])), expected);
+                    assert.deepEqual(queue({artistName:'\u00c9cho', ...(genre && {genre})}).map(r => r[0]), expected);
+                }
+            }
+            db.exec('ROLLBACK TO edition_order');
+        }
+    } finally {
+        db.exec('ROLLBACK TO edition_order; RELEASE edition_order');
+    }
+});

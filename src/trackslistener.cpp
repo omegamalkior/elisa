@@ -70,10 +70,6 @@ void TracksListener::tracksAdded(const ListTrackDataType &allTracks)
             Q_EMIT trackHasChanged(oneTrack);
         }
 
-        if (d->mTracksByNameSet.isEmpty()) {
-            return;
-        }
-
         for (auto itTrack = d->mTracksByNameSet.begin(); itTrack != d->mTracksByNameSet.end(); ) {
             if (!std::get<0>(*itTrack).isEmpty() && std::get<0>(*itTrack) != oneTrack.title()) {
                 ++itTrack;
@@ -379,25 +375,33 @@ void TracksListener::artistSelectionRequested(qulonglong token, const QString &t
         auto *watcher = new QFutureWatcher<ListTrackDataType>(this);
         const auto stop = std::make_shared<std::atomic_bool>(false);
         d->pending.insert(token, stop);
-        const auto revision = d->changes;
+        const auto match = [watcher, stop](const ListTrackDataType &snapshot) {
+            watcher->setFuture(QtConcurrent::run([snapshot, stop] {
+                return ArtistQueue::select(snapshot, *stop);
+            }));
+        };
         connect(watcher, &QFutureWatcher<ListTrackDataType>::finished, this,
-                [this, token, watcher, revision, publish, load, tracks]() {
-            watcher->deleteLater();
-            if (!d->pending.remove(token)) {
+                [this, token, watcher, stop, match, publish, load, revision = d->changes, snapshot = tracks]() mutable {
+            if (d->pending.value(token) != stop) {
+                watcher->deleteLater();
                 return;
             }
             if (revision != d->changes) {
-                const auto current = load();
-                if (current != tracks) {
-                    publish(current); // Never reinsert removed files or trust stale tags.
+                auto current = load();
+                if (current != snapshot) {
+                    // A rescan changed this selection. Match the new snapshot
+                    // under the same cancellation token before replacing the queue.
+                    revision = d->changes;
+                    snapshot = std::move(current);
+                    match(snapshot);
                     return;
                 }
             }
+            d->pending.remove(token);
+            watcher->deleteLater();
             publish(watcher->result());
         });
-        watcher->setFuture(QtConcurrent::run([tracks, stop] {
-            return ArtistQueue::select(tracks, *stop);
-        }));
+        match(tracks);
         return;
     }
 #endif
