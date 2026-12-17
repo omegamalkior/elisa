@@ -23,6 +23,8 @@
 #include <KFileMetaData/SimpleExtractionResult>
 #include <KFileMetaData/EmbeddedImageData>
 #include <QMimeDatabase>
+#include <QFileInfo>
+#include "elisautils.h"
 #endif
 
 #include <QCryptographicHash>
@@ -288,7 +290,21 @@ void MediaPlayer2Player::SetPosition(const QDBusObjectPath &trackId, qlonglong p
 
 void MediaPlayer2Player::OpenUri(const QString &uri)
 {
-    Q_UNUSED(uri);
+    // Desktop media widgets, KDE Connect and "open with" helpers send a file here
+    // and expect it to start playing.
+    if (!m_playListControler) {
+        return;
+    }
+    const auto url = QUrl::fromUserInput(uri, QString(), QUrl::AssumeLocalFile);
+    if (!url.isValid() || (url.isLocalFile() && !QFileInfo::exists(url.toLocalFile()))) {
+        return;
+    }
+    const auto mime = QMimeDatabase().mimeTypeForUrl(url);
+    if (ElisaUtils::isPlayList(mime)) {
+        m_playListControler->loadPlayList(url, ElisaUtils::AppendPlayList, ElisaUtils::TriggerPlay);
+    } else if (!url.isLocalFile() || mime.name().startsWith(QStringLiteral("audio/"))) {
+        m_playListControler->enqueue(url, ElisaUtils::AppendPlayList, ElisaUtils::TriggerPlay);
+    }
 }
 
 void MediaPlayer2Player::playerSourceChanged()

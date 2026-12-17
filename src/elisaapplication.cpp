@@ -11,6 +11,12 @@
 
 #if QtDBus_FOUND
 #include <QDBusConnection>
+#include <QCollator>
+#include <QDir>
+#include <QDirIterator>
+#include <QFileInfo>
+#include <QMimeDatabase>
+#include <algorithm>
 #include <QDBusMessage>
 #include <QDBusPendingCallWatcher>
 #endif
@@ -370,22 +376,57 @@ bool ElisaApplication::openFiles(const QList<QUrl> &files, const QString &workin
 {
     auto audioFiles = DataTypes::EntryDataList{};
     const QMimeDatabase mimeDB;
+    bool allOpened = true;
+    const auto addAudio = [&audioFiles](const QUrl &file) {
+        audioFiles.push_back(DataTypes::EntryData{{{DataTypes::ElementTypeRole, ElisaUtils::FileName},
+                        {DataTypes::ResourceRole, file}}, {}, {}});
+    };
     for (const auto &file : files) {
+        // A folder dropped or passed on the command line plays every song inside it,
+        // in the order a file manager shows them (numbers compared as numbers).
+        if (file.isLocalFile() || file.scheme().isEmpty()) {
+            const auto localPath = file.isLocalFile() ? file.toLocalFile() : file.toString();
+            const QFileInfo info(QDir(workingDirectory), localPath);
+            if (info.isDir()) {
+                QStringList songs;
+                QDirIterator it(info.absoluteFilePath(), QDir::Files | QDir::Readable, QDirIterator::Subdirectories | QDirIterator::FollowSymlinks);
+                while (it.hasNext()) {
+                    const auto path = it.next();
+                    if (mimeDB.mimeTypeForFile(path).name().startsWith(QStringLiteral("audio/"))) {
+                        songs.push_back(path);
+                    }
+                }
+                QCollator collator;
+                collator.setNumericMode(true);
+                collator.setCaseSensitivity(Qt::CaseInsensitive);
+                const QDir base(info.absoluteFilePath());
+                std::stable_sort(songs.begin(), songs.end(), [&](const QString &left, const QString &right) {
+                    return collator.compare(base.relativeFilePath(left), base.relativeFilePath(right)) < 0;
+                });
+                for (const auto &song : std::as_const(songs)) {
+                    addAudio(QUrl::fromLocalFile(song));
+                }
+                allOpened = allOpened && !songs.isEmpty();
+                continue;
+            }
+        }
         const QMimeType mime = mimeDB.mimeTypeForUrl(file);
         if (ElisaUtils::isPlayList(mime)) {
             d->mMediaPlayListProxyModel->loadPlayList(file);
         } else if (mime.name().startsWith(QStringLiteral("audio/"))) {
-            audioFiles.push_back(DataTypes::EntryData{{{DataTypes::ElementTypeRole, ElisaUtils::FileName},
-                            {DataTypes::ResourceRole, file}}, {}, {}});
+            addAudio(file);
+        } else {
+            allOpened = false;
         }
     }
+    const auto requested = audioFiles.count();
     auto filesToOpen = checkFileListAndMakeAbsolute(audioFiles, workingDirectory);
     if (!filesToOpen.isEmpty()) {
         Q_EMIT enqueue(filesToOpen,
                        ElisaUtils::PlayListEnqueueMode::AppendPlayList,
                        ElisaUtils::PlayListEnqueueTriggerPlay::TriggerPlay);
     }
-    return (audioFiles.count() == filesToOpen.count());
+    return allOpened && (requested == filesToOpen.count());
 }
 
 void ElisaApplication::activateActionRequested(const QString &actionName, const QVariant &parameter)
@@ -405,7 +446,7 @@ void ElisaApplication::activateRequested(const QStringList &arguments, const QSt
                 isFirst = false;
                 continue;
             }
-            urls.push_back(QUrl::fromUserInput(oneArgument));
+            urls.push_back(QUrl::fromUserInput(oneArgument, workingDirectory, QUrl::AssumeLocalFile));
         }
         openFiles(urls, workingDirectory);
     }
