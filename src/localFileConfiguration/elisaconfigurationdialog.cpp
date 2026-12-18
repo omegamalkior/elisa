@@ -79,6 +79,10 @@ void ElisaConfigurationDialog::save()
     Elisa::ElisaConfiguration::setPlayAtStartup(mPlayAtStartup);
     Elisa::ElisaConfiguration::setScanAtStartup(mScanAtStartup);
     Elisa::ElisaConfiguration::setUseFavoriteStyleRatings(mUseFavoriteStyleRatings);
+    Elisa::ElisaConfiguration::setMatchArtistRecordings(mMatchArtistRecordings);
+    Elisa::ElisaConfiguration::setUseAlbumArtistInArtistsView(mUseAlbumArtistInArtistsView);
+    Elisa::ElisaConfiguration::setCheckForUpdatesAtStartup(mCheckForUpdatesAtStartup);
+    Elisa::ElisaConfiguration::setCrossfadeSeconds(mCrossfadeSeconds);
 
     Elisa::ElisaConfiguration::setEmbeddedView(Elisa::ElisaConfiguration::EnumEmbeddedView::NoView);
     switch (mEmbeddedView)
@@ -241,6 +245,58 @@ void ElisaConfigurationDialog::setUseFavoriteStyleRatings(bool useFavoriteStyleR
     setDirty();
 }
 
+void ElisaConfigurationDialog::setCrossfadeSeconds(int crossfadeSeconds)
+{
+    crossfadeSeconds = qBound(0, crossfadeSeconds, 12);
+    if (mCrossfadeSeconds == crossfadeSeconds) {
+        return;
+    }
+    mCrossfadeSeconds = crossfadeSeconds;
+    Q_EMIT crossfadeSecondsChanged();
+
+    setDirty();
+}
+
+void ElisaConfigurationDialog::setCheckForUpdatesAtStartup(bool checkForUpdatesAtStartup)
+{
+    if (mCheckForUpdatesAtStartup == checkForUpdatesAtStartup) {
+        return;
+    }
+    mCheckForUpdatesAtStartup = checkForUpdatesAtStartup;
+    Q_EMIT checkForUpdatesAtStartupChanged();
+
+    setDirty();
+}
+
+bool ElisaConfigurationDialog::artistMatchingAvailable() const
+{
+#ifdef ELISA_ARTIST_MATCHING
+    return true;
+#else
+    return false;
+#endif
+}
+
+void ElisaConfigurationDialog::setMatchArtistRecordings(bool enabled)
+{
+    if (enabled != mMatchArtistRecordings) {
+        mMatchArtistRecordings = enabled;
+        Q_EMIT matchArtistRecordingsChanged();
+        setDirty();
+    }
+}
+
+void ElisaConfigurationDialog::setUseAlbumArtistInArtistsView(bool useAlbumArtistInArtistsView)
+{
+    if (mUseAlbumArtistInArtistsView == useAlbumArtistInArtistsView) {
+        return;
+    }
+    mUseAlbumArtistInArtistsView = useAlbumArtistInArtistsView;
+    Q_EMIT useAlbumArtistInArtistsViewChanged();
+
+    setDirty();
+}
+
 void ElisaConfigurationDialog::removeMusicLocation(const QString &location)
 {
     mRootPath.removeAll(location);
@@ -269,6 +325,17 @@ void ElisaConfigurationDialog::configChanged()
 
     mUseFavoriteStyleRatings = Elisa::ElisaConfiguration::useFavoriteStyleRatings();
     Q_EMIT useFavoriteStyleRatingsChanged();
+
+    mMatchArtistRecordings = Elisa::ElisaConfiguration::matchArtistRecordings();
+    Q_EMIT matchArtistRecordingsChanged();
+    mUseAlbumArtistInArtistsView = Elisa::ElisaConfiguration::useAlbumArtistInArtistsView();
+    Q_EMIT useAlbumArtistInArtistsViewChanged();
+
+    mCheckForUpdatesAtStartup = Elisa::ElisaConfiguration::checkForUpdatesAtStartup();
+    Q_EMIT checkForUpdatesAtStartupChanged();
+
+    mCrossfadeSeconds = Elisa::ElisaConfiguration::crossfadeSeconds();
+    Q_EMIT crossfadeSecondsChanged();
 
     mAlwaysUseAbsolutePlaylistPaths = Elisa::ElisaConfiguration::alwaysUseAbsolutePlaylistPaths();
     Q_EMIT alwaysUseAbsolutePlaylistPathsChanged();

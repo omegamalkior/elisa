@@ -52,22 +52,6 @@ public:
                                                {i18nc("@item:inmenu", "Least Frequently Played First"), i18nc("@item:inmenu", "Most Frequently Played First")},
                                                ViewManager::MultipleAlbum,
                                                ViewManager::NoDiscHeaders},
-
-                                              {{i18nc("@title:window Title of the view of all albums", "Albums")},
-                                               QUrl{QStringLiteral("image://icon/view-media-album-cover")},
-                                               ViewManager::GridView,
-                                               ViewManager::GenericDataModel,
-                                               ElisaUtils::NoFilter,
-                                               ElisaUtils::Album,
-                                               DataTypes::TitleRole,
-                                               {DataTypes::TitleRole, DataTypes::ArtistRole, DataTypes::GenreRole, DataTypes::YearRole},
-                                               {i18nc("@title:menu", "Title"), i18nc("@title:menu", "Artist"), i18nc("@title:menu", "Genre"), i18nc("@title:menu", "Year")},
-                                               Qt::AscendingOrder,
-                                               {i18nc("@item:inmenu", "A–Z"), i18nc("@item:inmenu", "Z–A"), i18nc("@item:inmenu", "A–Z"), i18nc("@item:inmenu", "Z–A"), i18nc("@item:inmenu", "A–Z"), i18nc("@item:inmenu", "Z–A"), i18nc("@item:inmenu", "Oldest First"), i18nc("@item:inmenu", "Newest First")},
-                                               QUrl{QStringLiteral("media-default-album")},
-                                               ViewManager::DelegateWithSecondaryText,
-                                               ViewManager::ViewShowRating},
-
                                               {{i18nc("@title:window Title of the view of all artists", "Artists")},
                                                QUrl{QStringLiteral("image://icon/view-media-artist")},
                                                ViewManager::GridView,
@@ -82,7 +66,20 @@ public:
                                                QUrl{QStringLiteral("view-media-artist")},
                                                ViewManager::DelegateWithoutSecondaryText,
                                                ViewManager::ViewHideRating},
-
+                                              {{i18nc("@title:window Title of the view of all albums", "Albums")},
+                                               QUrl{QStringLiteral("image://icon/view-media-album-cover")},
+                                               ViewManager::GridView,
+                                               ViewManager::GenericDataModel,
+                                               ElisaUtils::NoFilter,
+                                               ElisaUtils::Album,
+                                               DataTypes::TitleRole,
+                                               {DataTypes::TitleRole, DataTypes::ArtistRole, DataTypes::GenreRole, DataTypes::YearRole},
+                                               {i18nc("@title:menu", "Title"), i18nc("@title:menu", "Artist"), i18nc("@title:menu", "Genre"), i18nc("@title:menu", "Year")},
+                                               Qt::AscendingOrder,
+                                               {i18nc("@item:inmenu", "A–Z"), i18nc("@item:inmenu", "Z–A"), i18nc("@item:inmenu", "A–Z"), i18nc("@item:inmenu", "Z–A"), i18nc("@item:inmenu", "A–Z"), i18nc("@item:inmenu", "Z–A"), i18nc("@item:inmenu", "Oldest First"), i18nc("@item:inmenu", "Newest First")},
+                                               QUrl{QStringLiteral("media-default-album")},
+                                               ViewManager::DelegateWithSecondaryText,
+                                               ViewManager::ViewShowRating},
                                               {{i18nc("@title:window Title of the view of all tracks", "Tracks")},
                                                QUrl{QStringLiteral("image://icon/view-media-track")},
                                                ViewManager::TrackView,
@@ -142,6 +139,19 @@ public:
                                                {i18nc("@title:menu", "Name")},
                                                Qt::AscendingOrder,
                                                {i18nc("@item:inmenu", "A–Z"), i18nc("@item:inmenu", "Z–A")},
+                                               ViewManager::MultipleAlbum,
+                                               ViewManager::NoDiscHeaders},
+                                              {{i18nc("@title:window Title of the view of recently added tracks", "Recently Added")},
+                                               QUrl{QStringLiteral("image://icon/appointment-new")},
+                                               ViewManager::TrackView,
+                                               ViewManager::GenericDataModel,
+                                               ElisaUtils::FilterByRecentlyAdded,
+                                               ElisaUtils::Track,
+                                               DataTypes::ImportDateRole,
+                                               {DataTypes::ImportDateRole},
+                                               {i18nc("@title:menu", "Date Added")},
+                                               Qt::DescendingOrder,
+                                               {i18nc("@item:inmenu", "Oldest First"), i18nc("@item:inmenu", "Newest First")},
                                                ViewManager::MultipleAlbum,
                                                ViewManager::NoDiscHeaders}};
 
@@ -275,8 +285,10 @@ void ViewsListData::artistsAdded(const DataTypes::ListArtistDataType &newData)
 
     Q_EMIT dataAboutToBeAdded(d->mViewsParameters.size(), d->mViewsParameters.size() + newData.size() - 1);
     for (const auto &oneArtist : newData) {
+        // artists without album pictures get the standard artist icon instead of a blank space
+        const auto artistImage = oneArtist.artistArtURI().isEmpty() ? QUrl{QStringLiteral("image://icon/view-media-artist")} : oneArtist.artistArtURI();
         d->mViewsParameters.push_back({oneArtist.name(),
-                                       oneArtist.artistArtURI(),
+                                       artistImage,
                                        ViewManager::GridView,
                                        ViewManager::GenericDataModel,
                                        ElisaUtils::FilterByArtist,
@@ -383,6 +395,13 @@ void ViewsListData::cleanedDatabase()
 {
     qCDebug(orgKdeElisaViews) << "ViewsListData::cleanedDatabase" << d->mEmbeddedCategory;
     clearEmbeddedItems();
+}
+
+void ViewsListData::refreshEmbeddedArtists()
+{
+    if (d->mEmbeddedCategory == ElisaUtils::Artist) {
+        refreshEmbeddedCategory();
+    }
 }
 
 void ViewsListData::refreshEmbeddedCategory()

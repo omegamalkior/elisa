@@ -99,12 +99,13 @@ FocusScope {
     }
 
     function loadImage() {
-        if (background.pendingImageIncubator) {
-            background.pendingImageIncubator.forceCompletion();
-        }
-
-        if (images.pendingImageIncubator) {
-            images.pendingImageIncubator.forceCompletion();
+        for (const stack of [background, images]) {
+            const pending = stack.pendingImageIncubator;
+            if (pending) {
+                stack.pendingImageIncubator = undefined;
+                pending.forceCompletion();
+                pending.object?.destroy();
+            }
         }
 
         background.doesSkipAnimation = background.currentItem == undefined || !headerBar.transitionsEnabled;
@@ -122,14 +123,14 @@ FocusScope {
         });
     }
 
-    function replaceWhenLoaded(item) {
-        background.replace(item, {}, StackView.Transition);
-        background.pendingImageIncubator = undefined;
-    }
-
-    function replaceIconWhenLoaded(item) {
-        images.replace(item, {}, StackView.Transition);
-        images.pendingImageIncubator = undefined;
+    function replaceLoadedImage(stack, item, stillLoading) {
+        // Component completion can precede publication of the incubated object.
+        // Ignore callbacks from an image superseded by a later request.
+        if (!item || stack.pendingImageIncubator?.object !== item || stillLoading) {
+            return;
+        }
+        stack.pendingImageIncubator = undefined;
+        stack.replace(item, {}, StackView.Transition);
     }
 
     StackView {
@@ -191,13 +192,13 @@ FocusScope {
                 z: -1
             }
 
-            Component.onCompleted: {
-                if (status === Image.Loading) {
-                    statusChanged.connect(() => { if (status === Image.Ready || status === Image.Error) { headerBar.replaceWhenLoaded(this) } });
-                } else {
-                    headerBar.replaceWhenLoaded(this);
-                }
+            id: backgroundCover
+
+            function publishWhenReady() {
+                headerBar.replaceLoadedImage(background, backgroundCover, backgroundCover.status === Image.Loading);
             }
+            Component.onCompleted: Qt.callLater(publishWhenReady)
+            onStatusChanged: Qt.callLater(publishWhenReady)
 
             Rectangle {
                 visible: GraphicsInfo.api === GraphicsInfo.Software
@@ -391,13 +392,33 @@ FocusScope {
                     roundToIconSize: false
                     smooth: true
 
-                    Component.onCompleted: {
-                        if (status === Kirigami.Icon.Loading) {
-                            statusChanged.connect(() => { if (status === Kirigami.Icon.Ready || status === Kirigami.Icon.Error) { headerBar.replaceIconWhenLoaded(this) } });
-                        } else {
-                            headerBar.replaceIconWhenLoaded(this);
-                        }
+                    id: headerCover
+
+                    // rounded corners for the album cover (not for the generic fallback picture)
+                    layer.enabled: GraphicsInfo.api !== GraphicsInfo.Software && headerCover.valid
+                    layer.effect: FX.MultiEffect {
+                        source: headerCover
+                        maskEnabled: true
+                        maskSource: headerCoverMask
+                        maskThresholdMin: 0.5
+                        maskSpreadAtMin: 1.0
                     }
+
+                    Rectangle {
+                        id: headerCoverMask
+                        width: headerCover.width
+                        height: headerCover.height
+                        radius: Kirigami.Units.smallSpacing * 3
+                        visible: false
+                        layer.enabled: true
+                        layer.smooth: true
+                    }
+
+                    function publishWhenReady() {
+                        headerBar.replaceLoadedImage(images, headerCover, headerCover.status === Kirigami.Icon.Loading);
+                    }
+                    Component.onCompleted: Qt.callLater(publishWhenReady)
+                    onStatusChanged: Qt.callLater(publishWhenReady)
                 }
             }
 

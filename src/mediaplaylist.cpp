@@ -16,11 +16,13 @@
 #include <QDebug>
 
 #include <algorithm>
+#include <atomic>
 
 class MediaPlayListPrivate
 {
 public:
 
+    qulonglong pendingArtist = 0;
     QList<MediaPlayListEntry> mData;
 
     QList<DataTypes::TrackDataType> mTrackData;
@@ -276,12 +278,21 @@ bool MediaPlayList::setData(const QModelIndex &index, const QVariant &value, int
 
 bool MediaPlayList::removeRows(int row, int count, const QModelIndex &parent)
 {
+    if (parent.isValid() || row < 0 || count <= 0 || row > rowCount() - count) {
+        return false;
+    }
+    if (d->pendingArtist) {
+        for (int i = row; i < row + count; ++i) {
+            if (d->mData.at(i).mEntryType == ElisaUtils::Container && d->mData.at(i).mId == d->pendingArtist) {
+                Q_EMIT artistSelectionCancelled(std::exchange(d->pendingArtist, 0));
+                break;
+            }
+        }
+    }
     beginRemoveRows(parent, row, row + count - 1);
 
-    for (int i = row, cpt = 0; cpt < count; ++i, ++cpt) {
-        d->mData.removeAt(i);
-        d->mTrackData.removeAt(i);
-    }
+    d->mData.remove(row, count);
+    d->mTrackData.remove(row, count);
     endRemoveRows();
 
     return true;
@@ -439,8 +450,36 @@ void MediaPlayList::enqueueMultipleEntries(const DataTypes::EntryDataList &entri
     endInsertRows();
 }
 
+void MediaPlayList::requestArtistSelection(const QString &title, const QList<qulonglong> &orderedIds, bool trackRows, const QStringList &filters, bool matchRecordings)
+{
+    // Superseding a pending request must discard only its placeholder.
+    if (d->pendingArtist) {
+        for (int row = 0; row < d->mData.size(); ++row) {
+            const auto &entry = d->mData.at(row);
+            if (entry.mEntryType == ElisaUtils::Container && entry.mId == d->pendingArtist) {
+                removeRows(row, 1);
+                break;
+            }
+        }
+    }
+    // Reserve the insertion point while the database and worker threads run.
+    // Each request gets a unique token, so a stale reply cannot replace a newer queue.
+    static std::atomic<qulonglong> nextToken{1};
+    const auto token = nextToken.fetch_add(1);
+    d->pendingArtist = token;
+    beginInsertRows({}, rowCount(), rowCount());
+    auto entry = MediaPlayListEntry{token, title, ElisaUtils::Container};
+    d->mData.push_back(entry);
+    d->mTrackData.push_back({});
+    endInsertRows();
+    Q_EMIT artistSelectionRequested(token, title, orderedIds, trackRows, filters, matchRecordings);
+}
+
 void MediaPlayList::clearPlayList()
 {
+    if (d->pendingArtist) {
+        Q_EMIT artistSelectionCancelled(std::exchange(d->pendingArtist, 0));
+    }
     if (d->mData.isEmpty()) {
         return;
     }
@@ -458,7 +497,7 @@ QVariantList MediaPlayList::getEntriesForRestore() const
     for (int trackIndex = 0; trackIndex < d->mData.size(); ++trackIndex) {
         QStringList oneData;
         const auto &oneEntry = d->mData[trackIndex];
-        if (oneEntry.mIsValid) {
+        if (oneEntry.mIsValid && oneEntry.mEntryType != ElisaUtils::Container) {
             const auto &oneTrack = d->mTrackData[trackIndex];
 
             oneData.push_back(QString::number(oneTrack.databaseId()));
@@ -493,6 +532,29 @@ void MediaPlayList::tracksListAdded(qulonglong newDatabaseId,
                                     ElisaUtils::PlayListEntryType databaseIdType,
                                     const ListTrackDataType &tracks)
 {
+    if (databaseIdType == ElisaUtils::Container) {
+        if (!d->pendingArtist || newDatabaseId != d->pendingArtist) {
+            return;
+        }
+        d->pendingArtist = 0;
+        // Keep the previous queue playable through matching. Commit only a
+        // nonempty result, preserving anything appended after the placeholder.
+        for (int row = 0; row < d->mData.size(); ++row) {
+            const auto &entry = d->mData.at(row);
+            if (entry.mEntryType != ElisaUtils::Container || entry.mId != newDatabaseId) {
+                continue;
+            }
+            if (tracks.isEmpty()) {
+                removeRows(row, 1);
+                return;
+            }
+            Q_EMIT artistSelectionReady(row > 0);
+            if (row > 0) {
+                removeRows(0, row);
+            }
+            break;
+        }
+    }
     if (tracks.isEmpty()) {
         qCDebug(orgKdeElisaPlayList()) << "MediaPlayList::tracksListAdded" << " empty tracks list";
         return;
@@ -535,6 +597,9 @@ void MediaPlayList::trackChanged(const TrackDataType &track)
     for (int i = 0; i < d->mData.size(); ++i) {
         auto &oneEntry = d->mData[i];
 
+        if (oneEntry.mEntryType == ElisaUtils::Container) {
+            continue;
+        }
         if (oneEntry.mEntryType != ElisaUtils::Artist && oneEntry.mIsValid) {
             if (oneEntry.mTrackUrl.toUrl().isValid() && track.resourceURI() != oneEntry.mTrackUrl.toUrl()) {
                 continue;
@@ -620,21 +685,12 @@ void MediaPlayList::trackChanged(const TrackDataType &track)
 
 void MediaPlayList::trackRemoved(qulonglong trackId)
 {
-    for (int i = 0; i < d->mData.size(); ++i) {
-        auto &oneEntry = d->mData[i];
-
-        if (oneEntry.mIsValid) {
-            if (oneEntry.mId == trackId) {
-                oneEntry.mIsValid = false;
-                oneEntry.mTitle = d->mTrackData[i].title();
-                oneEntry.mArtist = d->mTrackData[i].artist();
-                oneEntry.mAlbum = d->mTrackData[i].album();
-                oneEntry.mTrackNumber = d->mTrackData[i].trackNumber();
-                oneEntry.mDiscNumber = d->mTrackData[i].discNumber();
-
-                Q_EMIT dataChanged(index(i, 0), index(i, 0), {});
-
-            }
+    // a song that left the library (deleted from the computer, hidden, file gone) leaves
+    // the playlist too, instead of staying there as a greyed-out entry
+    for (int i = d->mData.size() - 1; i >= 0; --i) {
+        const auto &oneEntry = d->mData.at(i);
+        if (oneEntry.mIsValid && oneEntry.mEntryType != ElisaUtils::Container && oneEntry.mId == trackId) {
+            removeRows(i, 1, {});
         }
     }
 }

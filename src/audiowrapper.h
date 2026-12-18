@@ -184,6 +184,14 @@ private:
 
     void notifyStatusChanges();
 
+    void checkCrossfade(qint64 position);
+
+    void startCrossfade(qint64 fadeLength);
+
+    void crossfadeTick();
+
+    void finishCrossfade();
+
     friend class AudioWrapperPrivate;
 
     std::unique_ptr<AudioWrapperPrivate> d;

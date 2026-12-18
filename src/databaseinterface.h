@@ -20,6 +20,9 @@
 #include <QUrl>
 #include <QDateTime>
 
+#include <atomic>
+#include <QMutex>
+#include <QSet>
 #include <memory>
 #include <optional>
 
@@ -62,6 +65,8 @@ public:
     DataTypes::ListRadioDataType allRadiosData();
 
     DataTypes::ListTrackDataType recentlyPlayedTracksData(int count);
+
+    DataTypes::ListTrackDataType recentlyAddedTracksData(int count);
 
     DataTypes::ListTrackDataType frequentlyPlayedTracksData(int count);
 
@@ -106,6 +111,22 @@ public:
     qulonglong radioIdFromFileName(const QUrl &fileName);
 
     void applicationAboutToQuit();
+
+    /**
+     * When true, the Artists view (and everything opened from it) only lists
+     * album artists: a track counts for the artist in its album artist tag,
+     * or for its track artist when it has no album artist tag.
+     * Thread safe: can be called from any thread.
+     */
+    [[nodiscard]] bool useAlbumArtistInArtistsView() const;
+
+    void setUseAlbumArtistInArtistsView(bool value);
+
+    /**
+     * Files the user chose to hide: they are never added to the library.
+     * Thread safe: can be called from any thread.
+     */
+    void setHiddenFiles(const QSet<QUrl> &files);
 
 Q_SIGNALS:
 
@@ -314,6 +335,8 @@ private:
 
     DataTypes::ListArtistDataType internalAllArtistsPartialData(QSqlQuery &artistsQuery);
 
+    void artistImages(const QString &artist, DataTypes::ArtistDataType &data);
+
     DataTypes::ListAlbumDataType internalAllAlbumsPartialData(QSqlQuery &query);
 
     DataTypes::ListTrackDataType internalOneAlbumData(qulonglong databaseId);
@@ -329,6 +352,8 @@ private:
     DataTypes::ListRadioDataType internalAllRadiosPartialData();
 
     DataTypes::ListTrackDataType internalRecentlyPlayedTracksData(int count);
+
+    DataTypes::ListTrackDataType internalRecentlyAddedTracksData(int count);
 
     DataTypes::ListTrackDataType internalFrequentlyPlayedTracksData(int count);
 
@@ -365,6 +390,9 @@ private:
     bool execHasRowQuery(QSqlQuery &query);
 
     bool artistHasTracks(qulonglong artistId);
+    bool artistIsAlbumArtist(qulonglong artistId);
+    QString internalEffectiveAlbumArtist(qulonglong trackId);
+    int internalAlbumArtistTracksCount(const QString &name);
     bool genreHasTracks(qulonglong genreId);
     bool composerHasTracks(qulonglong composerId);
     bool lyricistHasTracks(qulonglong lyricistId);
@@ -376,6 +404,12 @@ private:
     void pruneLyricists();
 
     std::unique_ptr<DatabaseInterfacePrivate> d;
+
+    std::atomic_bool mUseAlbumArtistInArtistsView{false};
+
+    QMutex mHiddenFilesMutex;
+
+    QSet<QUrl> mHiddenFiles;
 
 };
 

@@ -17,6 +17,14 @@ set(elisaLib_SOURCES
     managemediaplayercontrol.cpp
     manageheaderbar.cpp
     manageaudioplayer.cpp
+    sleeptimer.cpp
+    blacklistmanager.cpp
+    updatechecker.cpp
+    updatereleaseinfo.cpp
+    tracknamecleaner.cpp
+    albumlookup.cpp
+    importmenuinstaller.cpp
+    musicorganizer.cpp
     trackslistener.cpp
     elisaapplication.cpp
     modeldataloader.cpp
@@ -215,11 +223,45 @@ set(elisaLib_SOURCES
     )
 
 add_library(elisaLib ${elisaLib_SOURCES})
+
+option(ELISA_ARTIST_MATCHING "Compare local lossless tracks for artist Play All" OFF)
+if (ELISA_ARTIST_MATCHING)
+    find_package(PkgConfig REQUIRED)
+    pkg_check_modules(ArtistAudio REQUIRED IMPORTED_TARGET sndfile taglib)
+    target_link_libraries(elisaLib LINK_PRIVATE PkgConfig::ArtistAudio)
+    target_compile_definitions(elisaLib PRIVATE ELISA_ARTIST_MATCHING=1)
+    add_executable(artistQueueCheck EXCLUDE_FROM_ALL ../autotests/artistqueuenative.cpp)
+    target_include_directories(artistQueueCheck PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
+    target_link_libraries(artistQueueCheck PRIVATE elisaLib PkgConfig::ArtistAudio Qt::Core Qt::Qml Qt::Multimedia)
+    add_executable(artistQueueCoreCheck EXCLUDE_FROM_ALL ../autotests/artistqueuecore.cpp)
+    add_executable(artistQueueFlow EXCLUDE_FROM_ALL ../autotests/queueflow.cpp)
+    target_include_directories(artistQueueFlow PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_BINARY_DIR})
+    target_link_libraries(artistQueueFlow PRIVATE elisaLib PkgConfig::ArtistAudio Qt::Core Qt::Gui Qt::Multimedia Qt::Qml KF6::ConfigCore)
+    add_custom_target(checkArtistQueue
+        COMMAND $<TARGET_FILE:artistQueueCoreCheck>
+        COMMAND $<TARGET_FILE:artistQueueCheck>
+        COMMAND $<TARGET_FILE:artistQueueFlow>
+        COMMAND $<TARGET_FILE:artistQueueFlow> --queued
+        COMMAND $<TARGET_FILE:artistQueueFlow> --discs
+        COMMAND $<TARGET_FILE:artistQueueFlow> --discs --queued
+        DEPENDS artistQueueCoreCheck artistQueueCheck artistQueueFlow
+        VERBATIM)
+endif()
+
+# number of the published build, used by the built-in update check (0: not a published build)
+set(ELISA_FORK_BUILD_NUMBER "0" CACHE STRING "Build number of this Elisa variant")
+target_compile_definitions(elisaLib PRIVATE ELISA_FORK_BUILD_NUMBER=${ELISA_FORK_BUILD_NUMBER})
+
+# script behind the file manager's "Elisa: Import to Music" right-click action
+qt_add_resources(elisaLib "elisa_import_menu"
+    PREFIX "/elisa"
+    FILES elisa-import-to-music.sh
+)
 target_link_libraries(elisaLib
     LINK_PUBLIC
     Qt::Multimedia Qt::Qml KF6::ConfigGui
     LINK_PRIVATE
-    Qt::Core Qt::Quick Qt::Sql Qt::Widgets Qt::Concurrent
+    Qt::Core Qt::Quick Qt::Sql Qt::Widgets Qt::Concurrent Qt::Network
     KF6::I18n KF6::CoreAddons
     KF6::ConfigCore
     KF6::ColorScheme
@@ -335,6 +377,8 @@ qt_add_qml_module(elisaLib
         qml/FooterBar.qml
         qml/GridBrowserDelegate.qml
         qml/HeaderBar.qml
+        qml/EntryContextMenu.qml
+        qml/UpdateBanner.qml
         qml/LabelWithToolTip.qml
         qml/ListBrowserDelegate.qml
         qml/LyricsView.qml

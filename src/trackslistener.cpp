@@ -10,9 +10,16 @@
 #include "filescanner.h"
 #include "filewriter.h"
 
+#ifdef ELISA_ARTIST_MATCHING
+#include "artistqueueaudio.h"
+#include <QFutureWatcher>
+#include <QtConcurrentRun>
+#endif
+
 #include <QSet>
 #include <QList>
 
+#include <utility>
 #include <array>
 #include <algorithm>
 
@@ -29,6 +36,10 @@ public:
     QList<QUrl> mTracksByFileNameSet;
 
     DatabaseInterface *mDatabase = nullptr;
+#ifdef ELISA_ARTIST_MATCHING
+    QHash<qulonglong, std::shared_ptr<std::atomic_bool>> pending;
+    quint64 changes = 0;
+#endif
 
     FileScanner mFileScanner;
 
@@ -41,17 +52,22 @@ TracksListener::TracksListener(DatabaseInterface *database, QObject *parent) : Q
 }
 
 TracksListener::~TracksListener()
-= default;
+{
+#ifdef ELISA_ARTIST_MATCHING
+    for (const auto &stop : std::as_const(d->pending)) {
+        stop->store(true);
+    }
+#endif
+}
 
 void TracksListener::tracksAdded(const ListTrackDataType &allTracks)
 {
+#ifdef ELISA_ARTIST_MATCHING
+    ++d->changes;
+#endif
     for (const auto &oneTrack : allTracks) {
         if (d->mTracksByIdSet.contains(oneTrack.databaseId())) {
             Q_EMIT trackHasChanged(oneTrack);
-        }
-
-        if (d->mTracksByNameSet.isEmpty()) {
-            return;
         }
 
         for (auto itTrack = d->mTracksByNameSet.begin(); itTrack != d->mTracksByNameSet.end(); ) {
@@ -90,6 +106,9 @@ void TracksListener::tracksAdded(const ListTrackDataType &allTracks)
 
 void TracksListener::trackRemoved(qulonglong id)
 {
+#ifdef ELISA_ARTIST_MATCHING
+    ++d->changes;
+#endif
     if (d->mTracksByIdSet.contains(id)) {
         Q_EMIT trackHasBeenRemoved(id);
     }
@@ -97,6 +116,9 @@ void TracksListener::trackRemoved(qulonglong id)
 
 void TracksListener::trackModified(const TrackDataType &modifiedTrack)
 {
+#ifdef ELISA_ARTIST_MATCHING
+    ++d->changes;
+#endif
     if (d->mTracksByIdSet.contains(modifiedTrack.databaseId())) {
         Q_EMIT trackHasChanged(modifiedTrack);
     }
@@ -285,6 +307,111 @@ void TracksListener::newUrlInList(const QUrl &entryUrl, ElisaUtils::PlayListEntr
     case ElisaUtils::PlayList:
         break;
     }
+}
+
+void TracksListener::artistSelectionCancelled(qulonglong token)
+{
+#ifdef ELISA_ARTIST_MATCHING
+    if (const auto stop = d->pending.take(token)) {
+        stop->store(true);
+    }
+#else
+    Q_UNUSED(token)
+#endif
+}
+
+void TracksListener::artistSelectionRequested(qulonglong token, const QString &title, const QList<qulonglong> &orderedIds, bool trackRows, const QStringList &filters, bool matchRecordings)
+{
+    // Read Qt SQL objects only on the database thread. The toolbar supplies
+    // displayed album or track IDs in view order. An artist card uses the artist query.
+    const auto load = [this, orderedIds, trackRows, title, filters]() {
+        if (orderedIds.isEmpty()) {
+            return d->mDatabase->tracksDataFromAuthor(title);
+        }
+        ListTrackDataType ordered;
+        if (!trackRows && !filters.isEmpty()) {
+            // Use only the tracks counted by this artist page. Direct album
+            // playback deliberately bypasses the page's artist and genre.
+            const auto tracks = filters.size() == 1
+                ? d->mDatabase->tracksDataFromAuthor(filters.first())
+                : d->mDatabase->tracksDataFromGenreAndAuthor(filters.at(1), filters.first());
+            QHash<qulonglong, ListTrackDataType> albums;
+            for (const auto &track : tracks) {
+                albums[track.albumId()].append(track);
+            }
+            for (const auto id : orderedIds) {
+                ordered.append(albums.value(id));
+            }
+            return ordered;
+        }
+        // A request contains either album IDs or track IDs. Reuse a repeated
+        // row's expansion only within this snapshot, keeping its display order.
+        // Audio equality is still checked separately by the matching worker.
+        QHash<qulonglong, QPair<qsizetype, qsizetype>> ranges;
+        for (const auto id : orderedIds) {
+            const auto prior = ranges.constFind(id);
+            if (prior != ranges.cend()) {
+                ordered.append(ordered.mid(prior->first, prior->second));
+                continue;
+            }
+            const auto start = ordered.size();
+            if (trackRows) {
+                const auto track = d->mDatabase->trackDataFromDatabaseId(id);
+                if (!track.isEmpty()) {
+                    ordered.append(track);
+                }
+            } else {
+                ordered.append(d->mDatabase->albumData(id));
+            }
+            ranges.insert(id, {start, ordered.size() - start});
+        }
+        return ordered;
+    };
+    const auto publish = [this, token, title](const ListTrackDataType &tracks) {
+        for (const auto &track : tracks) {
+            d->mTracksByIdSet.insert(track.databaseId());
+        }
+        Q_EMIT tracksListAdded(token, title, ElisaUtils::Container, tracks);
+    };
+    const auto tracks = load();
+#ifndef ELISA_ARTIST_MATCHING
+    Q_UNUSED(matchRecordings)
+#else
+    if (matchRecordings && tracks.size() > 1) {
+        auto *watcher = new QFutureWatcher<ListTrackDataType>(this);
+        const auto stop = std::make_shared<std::atomic_bool>(false);
+        d->pending.insert(token, stop);
+        const auto match = [watcher, stop](const ListTrackDataType &snapshot) {
+            watcher->setFuture(QtConcurrent::run([snapshot, stop] {
+                return ArtistQueue::select(snapshot, *stop);
+            }));
+        };
+        connect(watcher, &QFutureWatcher<ListTrackDataType>::finished, this,
+                [this, token, watcher, stop, match, publish, load, revision = d->changes, snapshot = tracks]() mutable {
+            if (d->pending.value(token) != stop) {
+                watcher->deleteLater();
+                return;
+            }
+            if (revision != d->changes) {
+                auto current = load();
+                if (current != snapshot) {
+                    // A rescan changed this selection. Match the new snapshot
+                    // under the same cancellation token before replacing the queue.
+                    revision = d->changes;
+                    snapshot = std::move(current);
+                    match(snapshot);
+                    return;
+                }
+            }
+            d->pending.remove(token);
+            watcher->deleteLater();
+            publish(watcher->result());
+        });
+        match(tracks);
+        return;
+    }
+#endif
+    publish(tracks);
 }
 
 void TracksListener::newArtistInList(qulonglong newDatabaseId, const QString &artist)

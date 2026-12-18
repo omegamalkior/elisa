@@ -11,6 +11,7 @@ import QtQuick
 import QtQml
 import QtQuick.Layouts
 import QtQuick.Window
+import QtQuick.Controls as QQC2
 import QtQuick.Dialogs as Dialogs
 import org.kde.config as KConfig
 import org.kde.ki18n
@@ -177,12 +178,190 @@ Kirigami.ApplicationWindow {
     }
 
     DropArea {
-        anchors.fill: parent
-        onDropped: drop => {
-            if (drop.hasUrls) {
-                if (!ElisaApplication.openFiles(drop.urls)) {
-                    mainWindow.showPassiveNotification(KI18n.i18nc("@info:status", "Could not load some files. Elisa can only open audio and playlist files."), 7000, "", function() {})
+        id: dropArea
+
+        // archives (zip, 7z, rar, tar...) are unpacked into the music folder and sorted
+        readonly property var archivePattern: /\.(zip|7z|rar|tar|tgz|tbz2|txz|tar\.(gz|bz2|xz|zst))$/i
+        property bool archiveDrag: false
+        property bool arkDrag: false
+        // songs dragged out of an archive opened in Ark carry no file, only how to ask Ark for them
+        readonly property string arkService: "application/x-kde-ark-dndextract-service"
+        readonly property string arkPath: "application/x-kde-ark-dndextract-path"
+
+        function isArkDrag(formats) {
+            return ElisaApplication.canImportArchives() && formats.indexOf(arkService) !== -1 && formats.indexOf(arkPath) !== -1
+        }
+
+        function archivesIn(urls) {
+            const archives = []
+            for (let i = 0; i < urls.length; ++i) {
+                const url = urls[i].toString()
+                if (url.startsWith("file:") && archivePattern.test(decodeURIComponent(url))) {
+                    archives.push(urls[i])
                 }
+            }
+            return archives
+        }
+
+        anchors.fill: parent
+        z: 1000
+
+        onEntered: drag => {
+            arkDrag = isArkDrag(drag.formats)
+            archiveDrag = arkDrag || (drag.hasUrls && ElisaApplication.canImportArchives() && archivesIn(drag.urls).length > 0)
+        }
+        onExited: {
+            archiveDrag = false
+            arkDrag = false
+        }
+
+        onDropped: drop => {
+            archiveDrag = false
+            arkDrag = false
+            if (isArkDrag(drop.formats)) {
+                // only the dragged songs are taken out; the archive stays packed
+                ElisaApplication.importFromArk(drop.getDataAsString(arkService), drop.getDataAsString(arkPath))
+                drop.accept(Qt.CopyAction)
+                return
+            }
+            if (!drop.hasUrls) {
+                return
+            }
+
+            const urls = drop.urls
+            const archives = ElisaApplication.canImportArchives() ? archivesIn(urls) : []
+            const archiveNames = archives.map(url => url.toString())
+            const others = []
+            for (let i = 0; i < urls.length; ++i) {
+                if (archiveNames.indexOf(urls[i].toString()) === -1) {
+                    others.push(urls[i])
+                }
+            }
+
+            if (archives.length > 0) {
+                // progress is shown in the small bar at the bottom of the window
+                ElisaApplication.importArchives(archives)
+            }
+            if (others.length > 0 && !ElisaApplication.openFiles(others)) {
+                mainWindow.showPassiveNotification(KI18n.i18nc("@info:status", "Could not load some files. Elisa can only open audio and playlist files."), 7000, "", function() {})
+            }
+        }
+
+        // shown over the whole window while an archive is dragged over it; the app stays visible behind
+        Rectangle {
+            anchors.fill: parent
+            visible: dropArea.archiveDrag
+            color: Qt.alpha(Kirigami.Theme.backgroundColor, 0.72)
+            border.color: Kirigami.Theme.highlightColor
+            border.width: 3
+            radius: Kirigami.Units.cornerRadius
+
+            Accessible.role: Accessible.Pane
+            Accessible.name: dropLabel.text
+
+            ColumnLayout {
+                anchors.centerIn: parent
+                spacing: Kirigami.Units.largeSpacing
+
+                Kirigami.Icon {
+                    Layout.alignment: Qt.AlignHCenter
+                    Layout.preferredWidth: Kirigami.Units.iconSizes.enormous
+                    Layout.preferredHeight: Kirigami.Units.iconSizes.enormous
+                    source: "archive-extract"
+                    fallback: "folder-music"
+                    color: Kirigami.Theme.highlightColor
+                    isMask: false
+                }
+
+                Kirigami.Heading {
+                    id: dropLabel
+
+                    Layout.alignment: Qt.AlignHCenter
+                    level: 1
+                    text: KI18n.i18nc("@label shown while dragging an archive over Elisa", "Drop for Auto-Sort")
+                }
+
+                QQC2.Label {
+                    Layout.alignment: Qt.AlignHCenter
+                    text: dropArea.arkDrag ? KI18n.i18nc("@label", "Only the dragged songs are taken out of the archive and sorted into Artist/Album folders")
+                                           : KI18n.i18nc("@label", "Unpacked into your music folder and sorted into Artist/Album folders")
+                    opacity: 0.8
+                }
+            }
+        }
+    }
+
+    // small progress bar for archives dropped on Elisa: unpacking, then sorting;
+    // it floats at the bottom and leaves the rest of the app usable
+    Rectangle {
+        id: importProgressBar
+
+        visible: ElisaApplication.importBusy
+        z: 999
+
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: Kirigami.Units.gridUnit * 3
+        width: Math.min(parent.width - Kirigami.Units.gridUnit * 2, Kirigami.Units.gridUnit * 26)
+        height: importRow.implicitHeight + Kirigami.Units.smallSpacing * 2
+
+        radius: Kirigami.Units.cornerRadius
+        color: Kirigami.Theme.backgroundColor
+        border.color: Kirigami.Theme.disabledTextColor
+        border.width: 1
+
+        Kirigami.Theme.colorSet: Kirigami.Theme.Window
+        Kirigami.Theme.inherit: false
+
+        RowLayout {
+            id: importRow
+
+            anchors.fill: parent
+            anchors.leftMargin: Kirigami.Units.largeSpacing
+            anchors.rightMargin: Kirigami.Units.smallSpacing
+            spacing: Kirigami.Units.largeSpacing
+
+            Kirigami.Icon {
+                Layout.preferredWidth: Kirigami.Units.iconSizes.small
+                Layout.preferredHeight: Kirigami.Units.iconSizes.small
+                source: ElisaApplication.importDone ? "dialog-ok" : "archive-extract"
+                fallback: "folder-music"
+            }
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 2
+
+                QQC2.Label {
+                    Layout.fillWidth: true
+                    text: ElisaApplication.importStatus
+                    elide: Text.ElideMiddle
+                    font: Kirigami.Theme.smallFont
+                }
+
+                QQC2.ProgressBar {
+                    Layout.fillWidth: true
+                    visible: !ElisaApplication.importDone
+                    from: 0
+                    to: 1
+                    indeterminate: ElisaApplication.importProgress < 0
+                    value: Math.max(ElisaApplication.importProgress, 0)
+                }
+            }
+
+            QQC2.Label {
+                visible: !ElisaApplication.importDone && ElisaApplication.importProgress >= 0
+                text: Math.round(ElisaApplication.importProgress * 100) + "%"
+                font.pointSize: Kirigami.Theme.smallFont.pointSize
+                font.features: { "tnum": 1 }
+            }
+
+            QQC2.ToolButton {
+                visible: ElisaApplication.importDone
+                icon.name: "window-close"
+                display: QQC2.AbstractButton.IconOnly
+                text: KI18n.i18nc("@action:button", "Close")
+                onClicked: ElisaApplication.dismissImportStatus()
             }
         }
     }
@@ -243,6 +422,74 @@ Kirigami.ApplicationWindow {
     title: ElisaApplication.manageHeaderBar.title ? KI18n.i18nc("@title:window", "%1 — Elisa", ElisaApplication.manageHeaderBar.title) : KI18n.i18nc("@title:window", "Elisa")
 
     readonly property int initialViewIndex: 3
+
+    // right-click menu shared by all albums and songs
+    function openEntryMenu(info) {
+        entryContextMenu.openFor(info)
+    }
+
+    function askToSortMusic() {
+        sortMusicDialog.open()
+    }
+
+    Kirigami.PromptDialog {
+        id: sortMusicDialog
+
+        title: KI18n.i18nc("@title:window", "Sort the Music Folder?")
+        subtitle: KI18n.i18nc("@info", "All songs in your music folders will be moved into folders named Artist/Album, using their tags. Songs without tags stay where they are. Playlists saved as files may no longer find moved songs.")
+        standardButtons: Kirigami.Dialog.Cancel
+
+        customFooterActions: [
+            Kirigami.Action {
+                text: KI18n.i18nc("@action:button", "Sort")
+                icon.name: "folder-music"
+                onTriggered: {
+                    sortMusicDialog.close()
+                    ElisaApplication.sortMusicFolders()
+                }
+            }
+        ]
+    }
+
+    Connections {
+        target: ElisaApplication
+
+        function onMusicSorted(moved, failed) {
+            if (failed > 0) {
+                mainWindow.showPassiveNotification(KI18n.i18nc("@info:status", "%1 songs sorted into Artist/Album folders, %2 could not be moved.", moved, failed), 7000)
+            } else if (moved > 0) {
+                mainWindow.showPassiveNotification(KI18n.i18ncp("@info:status", "%1 song sorted into its Artist/Album folder.", "%1 songs sorted into Artist/Album folders.", moved), 7000)
+            }
+        }
+    }
+
+    EntryContextMenu {
+        id: entryContextMenu
+        onNotify: message => mainWindow.showPassiveNotification(message, 7000)
+    }
+
+    // volume keyboard shortcuts
+    Shortcut {
+        sequences: ["Ctrl+Up"]
+        context: Qt.ApplicationShortcut
+        onActivated: {
+            const control = mainWindow.mediaPlayerControl ? mainWindow.mediaPlayerControl.playerControl : null
+            if (control) {
+                control.volume = Math.min(100, control.volume + 5)
+            }
+        }
+    }
+
+    Shortcut {
+        sequences: ["Ctrl+Down"]
+        context: Qt.ApplicationShortcut
+        onActivated: {
+            const control = mainWindow.mediaPlayerControl ? mainWindow.mediaPlayerControl.playerControl : null
+            if (control) {
+                control.volume = Math.max(0, control.volume - 5)
+            }
+        }
+    }
 
     readonly property var mediaPlayerControl: Kirigami.Settings.isMobile ? mobileFooterBarLoader.item : headerBarLoader.item
     readonly property alias fileDialog: fileDialog
@@ -586,6 +833,11 @@ Kirigami.ApplicationWindow {
                 }
             }
 
+            UpdateBanner {
+                Layout.fillWidth: true
+                Layout.margins: visible ? Kirigami.Units.smallSpacing : 0
+            }
+
             ContentView {
                 id: contentView
                 Layout.fillHeight: true
@@ -632,6 +884,11 @@ Kirigami.ApplicationWindow {
         contentView.playListHiddenCachedWidth = persistentSettings.playListPreferredWidth;
         if (persistentSettings.contentViewState) {
             contentView.restoreState(persistentSettings.contentViewState);
+        }
+        if (!(persistentSettings.playListPreferredWidth >= 16 * Kirigami.Units.gridUnit)) {
+            // never resized by the user, or left at the narrow width older builds saved
+            // (song titles get cut off): start with a readable playlist width
+            contentView.applyDefaultPlayListWidth();
         }
 
         // it seems the header/footer bars load before settings are loaded, so we need to set their settings here

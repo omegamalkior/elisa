@@ -217,3 +217,9 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
         endif()
     endif()
 endif()
+
+ecm_add_test(musicorganizertest.cpp
+    TEST_NAME "musicOrganizerTest"
+    LINK_LIBRARIES Qt::Test elisaLib
+)
+target_include_directories(musicOrganizerTest PRIVATE ${CMAKE_SOURCE_DIR}/src)

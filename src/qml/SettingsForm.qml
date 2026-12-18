@@ -117,6 +117,36 @@ ColumnLayout {
         QQC2.CheckBox {
             Layout.fillWidth: true
 
+            text: KI18n.i18nc("@option:check", "Check for updates on startup")
+
+            checked: ElisaConfigurationDialog.checkForUpdatesAtStartup
+            onToggled: ElisaConfigurationDialog.checkForUpdatesAtStartup = checked
+            Accessible.onToggleAction: onToggled
+            Accessible.onPressAction: onToggled
+        }
+
+        QQC2.CheckBox {
+            Layout.fillWidth: true
+
+            // applies right away: it adds or removes the action of the file manager
+            text: KI18n.i18nc("@option:check", "Add “Elisa: Import to Music” to the file manager's right-click menu")
+
+            checked: ElisaApplication.importMenuEnabled
+            onToggled: ElisaApplication.importMenuEnabled = checked
+        }
+
+        QQC2.CheckBox {
+            Layout.fillWidth: true
+
+            text: KI18n.i18nc("@option:check", "Sort music dropped on Elisa into Artist/Album folders")
+
+            checked: ElisaApplication.sortImportedMusic
+            onToggled: ElisaApplication.sortImportedMusic = checked
+        }
+
+        QQC2.CheckBox {
+            Layout.fillWidth: true
+
             text: KI18n.i18nc("@option:check", "Scan for new music on startup")
 
             checked: ElisaConfigurationDialog.scanAtStartup
@@ -172,6 +202,164 @@ ColumnLayout {
 
             Accessible.onToggleAction: onToggled
             Accessible.onPressAction: onToggled
+        }
+
+        Item {
+            Kirigami.FormData.isSection: true
+        }
+
+        QQC2.CheckBox {
+            id: albumArtistCheckBox
+
+            Kirigami.FormData.label: KI18n.i18nc("@title:group", "Artists view:")
+
+            Layout.fillWidth: true
+
+            text: KI18n.i18nc("@option:check", "Only show album artists")
+
+            checked: ElisaConfigurationDialog.useAlbumArtistInArtistsView
+            onToggled: ElisaConfigurationDialog.useAlbumArtistInArtistsView = checked
+            Accessible.onToggleAction: onToggled
+            Accessible.onPressAction: onToggled
+        }
+
+        QQC2.Label {
+            Layout.fillWidth: true
+            Layout.maximumWidth: Kirigami.Units.gridUnit * 20
+
+            text: KI18n.i18nc("@info:usagetip", "Group songs under their Album Artist tag (TPE2 in MP3 files), so guest and featured artists no longer clutter the list. Songs without an Album Artist tag still use their regular artist.")
+            wrapMode: Text.WordWrap
+            font: Kirigami.Theme.smallFont
+            opacity: 0.7
+        }
+
+        Item {
+            Kirigami.FormData.isSection: true
+        }
+
+        QQC2.CheckBox {
+            visible: ElisaConfigurationDialog.artistMatchingAvailable
+            Kirigami.FormData.label: KI18n.i18nc("@title:group", "Artist Play All")
+            text: KI18n.i18nc("@option:check", "Keep the first identical recording")
+            checked: ElisaConfigurationDialog.matchArtistRecordings
+            onToggled: ElisaConfigurationDialog.matchArtistRecordings = checked
+        }
+        QQC2.Label {
+            visible: ElisaConfigurationDialog.artistMatchingAvailable
+            Layout.fillWidth: true
+            Layout.maximumWidth: Kirigami.Units.gridUnit * 20
+            text: KI18n.i18nc("@info:usagetip", "Compare matching local WAV and FLAC tracks. Different versions and uncertain matches stay in the queue. Playing an album still includes every track.")
+            wrapMode: Text.WordWrap
+            font: Kirigami.Theme.smallFont
+        }
+
+        // the blacklist: albums and songs hidden with the right-click menu
+        ColumnLayout {
+            id: hiddenMusicList
+
+            Kirigami.FormData.label: KI18n.i18nc("@title:group", "Hidden music:")
+            Kirigami.FormData.labelAlignment: Qt.AlignTop
+
+            Layout.fillWidth: true
+            Layout.maximumWidth: Kirigami.Units.gridUnit * 22
+            spacing: Kirigami.Units.smallSpacing
+
+            QQC2.Label {
+                Layout.fillWidth: true
+                visible: ElisaApplication.blacklist.count === 0
+                text: KI18n.i18nc("@info", "Nothing is hidden. Right-click an album or a song and choose “Hide from Elisa”.")
+                wrapMode: Text.WordWrap
+                opacity: 0.7
+            }
+
+            Repeater {
+                model: ElisaApplication.blacklist
+
+                delegate: RowLayout {
+                    id: hiddenEntry
+
+                    required property int index
+                    required property string title
+                    required property string subtitle
+                    required property bool hidden
+
+                    Layout.fillWidth: true
+                    spacing: Kirigami.Units.smallSpacing
+
+                    QQC2.Switch {
+                        checked: hiddenEntry.hidden
+                        onToggled: ElisaApplication.blacklist.setHidden(hiddenEntry.index, checked)
+
+                        Accessible.name: KI18n.i18nc("@option:check", "Hide %1", hiddenEntry.title)
+                        QQC2.ToolTip.visible: hovered
+                        QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
+                        QQC2.ToolTip.text: hiddenEntry.hidden
+                                           ? KI18n.i18nc("@info:tooltip", "Hidden. Switch off to show it in Elisa again.")
+                                           : KI18n.i18nc("@info:tooltip", "Shown. Switch on to hide it again.")
+                    }
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 0
+
+                        QQC2.Label {
+                            Layout.fillWidth: true
+                            text: hiddenEntry.title
+                            elide: Text.ElideRight
+                        }
+
+                        QQC2.Label {
+                            Layout.fillWidth: true
+                            text: hiddenEntry.hidden
+                                  ? hiddenEntry.subtitle
+                                  : KI18n.i18nc("@info kind of music, then its state", "%1 · shown", hiddenEntry.subtitle)
+                            elide: Text.ElideRight
+                            font: Kirigami.Theme.smallFont
+                            opacity: 0.7
+                        }
+                    }
+
+                    QQC2.ToolButton {
+                        icon.name: "list-remove"
+                        text: KI18n.i18nc("@action:button", "Remove from the hidden list")
+                        display: QQC2.AbstractButton.IconOnly
+                        onClicked: ElisaApplication.blacklist.remove(hiddenEntry.index)
+
+                        QQC2.ToolTip.visible: hovered
+                        QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
+                        QQC2.ToolTip.text: KI18n.i18nc("@info:tooltip", "Remove from this list and show it in Elisa again")
+                    }
+                }
+            }
+        }
+
+        // placed after the options above so they keep their place on the page
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: Kirigami.Units.smallSpacing
+
+            QQC2.CheckBox {
+                id: crossfadeCheckBox
+
+                text: KI18n.i18nc("@option:check", "Crossfade between songs:")
+
+                checked: ElisaConfigurationDialog.crossfadeSeconds > 0
+                onToggled: ElisaConfigurationDialog.crossfadeSeconds = checked ? Math.max(crossfadeSpinBox.value, 1) : 0
+                Accessible.onToggleAction: onToggled
+                Accessible.onPressAction: onToggled
+            }
+
+            QQC2.SpinBox {
+                id: crossfadeSpinBox
+
+                enabled: crossfadeCheckBox.checked
+                from: 1
+                to: 12
+                value: ElisaConfigurationDialog.crossfadeSeconds > 0 ? ElisaConfigurationDialog.crossfadeSeconds : 5
+                onValueModified: ElisaConfigurationDialog.crossfadeSeconds = value
+                textFromValue: (value, locale) => KI18n.i18ncp("@item:valuesuffix crossfade length", "%1 second", "%1 seconds", value)
+                valueFromText: (text, locale) => parseInt(text)
+            }
         }
 
         Item {
@@ -289,8 +477,8 @@ ColumnLayout {
             model: [KI18n.i18nc("@item:inlistbox Title of the view of the playlist", "Now Playing"),
                 KI18n.i18nc("@item:inlistbox Title of the view of recently played tracks", "Recently Played"),
                 KI18n.i18nc("@item:inlistbox Title of the view of frequently played tracks", "Frequently Played"),
-                KI18n.i18nc("@item:inlistbox Title of the view of all albums", "Albums"),
                 KI18n.i18nc("@item:inlistbox Title of the view of all artists", "Artists"),
+                KI18n.i18nc("@item:inlistbox Title of the view of all albums", "Albums"),
                 KI18n.i18nc("@item:inlistbox Title of the view of all tracks", "Tracks"),
                 KI18n.i18nc("@item:inlistbox Title of the view of all genres", "Genres"),
                 KI18n.i18nc("@item:inlistbox Title of the file browser view", "Files"),

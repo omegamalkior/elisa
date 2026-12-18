@@ -83,6 +83,23 @@ class ELISALIB_EXPORT ElisaConfigurationDialog : public QObject
                WRITE setUseFavoriteStyleRatings
                NOTIFY useFavoriteStyleRatingsChanged)
 
+    Q_PROPERTY(bool artistMatchingAvailable READ artistMatchingAvailable CONSTANT)
+    Q_PROPERTY(bool matchArtistRecordings READ matchArtistRecordings WRITE setMatchArtistRecordings NOTIFY matchArtistRecordingsChanged)
+    Q_PROPERTY(bool useAlbumArtistInArtistsView
+               READ useAlbumArtistInArtistsView
+               WRITE setUseAlbumArtistInArtistsView
+               NOTIFY useAlbumArtistInArtistsViewChanged)
+
+    Q_PROPERTY(bool checkForUpdatesAtStartup
+               READ checkForUpdatesAtStartup
+               WRITE setCheckForUpdatesAtStartup
+               NOTIFY checkForUpdatesAtStartupChanged)
+
+    Q_PROPERTY(int crossfadeSeconds
+               READ crossfadeSeconds
+               WRITE setCrossfadeSeconds
+               NOTIFY crossfadeSecondsChanged)
+
 public:
 
     static ElisaConfigurationDialog *create(QQmlEngine *engine, QJSEngine *scriptEngine)
@@ -154,6 +171,24 @@ public:
         return mUseFavoriteStyleRatings;
     }
 
+    [[nodiscard]] bool artistMatchingAvailable() const;
+    [[nodiscard]] bool matchArtistRecordings() const { return mMatchArtistRecordings; }
+
+    [[nodiscard]] bool useAlbumArtistInArtistsView() const
+    {
+        return mUseAlbumArtistInArtistsView;
+    }
+
+    [[nodiscard]] bool checkForUpdatesAtStartup() const
+    {
+        return mCheckForUpdatesAtStartup;
+    }
+
+    [[nodiscard]] int crossfadeSeconds() const
+    {
+        return mCrossfadeSeconds;
+    }
+
     Q_INVOKABLE void removeMusicLocation(const QString &location);
 
 
@@ -183,6 +218,13 @@ Q_SIGNALS:
 
     void useFavoriteStyleRatingsChanged();
 
+    void matchArtistRecordingsChanged();
+    void useAlbumArtistInArtistsViewChanged();
+
+    void checkForUpdatesAtStartupChanged();
+
+    void crossfadeSecondsChanged();
+
 public Q_SLOTS:
 
     void setRootPath(const QStringList &rootPath);
@@ -211,6 +253,13 @@ public Q_SLOTS:
 
     void setUseFavoriteStyleRatings(bool useFavoriteStyleRatings);
 
+    void setMatchArtistRecordings(bool enabled);
+    void setUseAlbumArtistInArtistsView(bool useAlbumArtistInArtistsView);
+
+    void setCheckForUpdatesAtStartup(bool checkForUpdatesAtStartup);
+
+    void setCrossfadeSeconds(int crossfadeSeconds);
+
 private Q_SLOTS:
 
     void configChanged();
@@ -238,6 +287,13 @@ private:
     bool mScanAtStartup = true;
 
     bool mUseFavoriteStyleRatings = false;
+
+    bool mMatchArtistRecordings = true;
+    bool mUseAlbumArtistInArtistsView = false;
+
+    bool mCheckForUpdatesAtStartup = true;
+
+    int mCrossfadeSeconds = 0;
 
     ElisaUtils::PlayListEntryType mEmbeddedView = ElisaUtils::Unknown;
 

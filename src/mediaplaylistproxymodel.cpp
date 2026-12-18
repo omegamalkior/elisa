@@ -53,6 +53,7 @@ public:
 
     ElisaUtils::PlayListEnqueueTriggerPlay mTriggerPlay = ElisaUtils::DoNotTriggerPlay;
 
+    QMetaObject::Connection artistReadyConnection;
     int mCurrentPlayListPosition = -1;
 
     MediaPlayListProxyModel::Repeat mRepeatMode = MediaPlayListProxyModel::Repeat::None;
@@ -194,10 +195,20 @@ void MediaPlayListProxyModel::setPlayListModel(MediaPlayList *playListModel)
         disconnect(playListModel, &QAbstractItemModel::modelReset, this, &MediaPlayListProxyModel::sourceModelReset);
     }
 
+    disconnect(d->artistReadyConnection);
     d->mPlayListModel = playListModel;
     setSourceModel(playListModel);
 
     if (d->mPlayListModel) {
+        d->artistReadyConnection = connect(playListModel, &MediaPlayList::artistSelectionReady, this, [this](bool replacing) {
+            if (replacing) {
+                d->mCurrentPlayListPosition = -1;
+                d->mCurrentTrack = QPersistentModelIndex{};
+                notifyCurrentTrackChanged();
+                Q_EMIT clearPlayListPlayer();
+            }
+            d->mTriggerPlay = ElisaUtils::TriggerPlay;
+        });
         connect(playListModel, &QAbstractItemModel::rowsAboutToBeInserted, this, &MediaPlayListProxyModel::sourceRowsAboutToBeInserted);
         connect(playListModel, &QAbstractItemModel::rowsAboutToBeRemoved, this, &MediaPlayListProxyModel::sourceRowsAboutToBeRemoved);
         connect(playListModel, &QAbstractItemModel::rowsAboutToBeMoved, this, &MediaPlayListProxyModel::sourceRowsAboutToBeMoved);
@@ -753,11 +764,36 @@ void MediaPlayListProxyModel::enqueue(const DataTypes::EntryDataList &newEntries
         return;
     }
 
+#ifdef ELISA_ARTIST_MATCHING
+    if (enqueueMode == ElisaUtils::ReplacePlayList && triggerPlay == ElisaUtils::TriggerPlay) {
+        const bool match = Elisa::ElisaConfiguration::self()->matchArtistRecordings();
+        const auto &first = newEntries.constFirst();
+        if (match && newEntries.size() == 1 && first.musicData.elementType() == ElisaUtils::Artist && !first.title.isEmpty()) {
+            d->mPlayListModel->requestArtistSelection(first.title, {});
+            return;
+        }
+        const auto type = first.musicData.elementType();
+        if (first.artistViewBatch && (type == ElisaUtils::Album || type == ElisaUtils::Track)) {
+            const auto filters = first.musicData.value(DataTypes::ContainerDataRole).toStringList();
+            QList<qulonglong> orderedIds;
+            for (const auto &entry : newEntries) {
+                if (!entry.artistViewBatch || entry.musicData.elementType() != type || !entry.musicData.databaseId()) {
+                    break;
+                }
+                orderedIds.append(entry.musicData.databaseId());
+            }
+            if (orderedIds.size() == newEntries.size() && (match || !filters.isEmpty())) {
+                d->mPlayListModel->requestArtistSelection(first.title, orderedIds, type == ElisaUtils::Track, filters, match);
+                return;
+            }
+        }
+    }
+#endif
     d->mTriggerPlay = triggerPlay;
 
     if (enqueueMode == ElisaUtils::ReplacePlayList) {
         if (rowCount() != 0) {
-            clearPlayList();
+            clearPlayList(false); // replaced by what is played now: no "Playlist cleared" notice
         }
     }
 
@@ -971,7 +1007,7 @@ void MediaPlayListProxyModel::switchToTrackUrl(const QUrl &url, ElisaUtils::Play
     }
 }
 
-void MediaPlayListProxyModel::clearPlayList()
+void MediaPlayListProxyModel::clearPlayList(bool showUndo)
 {
     if (rowCount() == 0) {
         return;
@@ -982,7 +1018,9 @@ void MediaPlayListProxyModel::clearPlayList()
     notifyCurrentTrackChanged();
     d->mPlayListModel->clearPlayList();
     Q_EMIT clearPlayListPlayer();
-    Q_EMIT displayUndoNotification();
+    if (showUndo) {
+        Q_EMIT displayUndoNotification();
+    }
 }
 
 void MediaPlayListProxyModel::undoClearPlayList()
@@ -1039,7 +1077,7 @@ void MediaPlayListProxyModel::loadPlayList(const QUrl &fileName,
         d->mLoadedPlayListUrl = fileName;
 
         if (enqueueMode == ElisaUtils::ReplacePlayList) {
-            clearPlayList();
+            clearPlayList(false);
         }
         enqueue(newTracks, enqueueMode, triggerPlay);
     } else {

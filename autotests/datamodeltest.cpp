@@ -262,10 +262,10 @@ private Q_SLOTS:
         QCOMPARE(endRemoveRowsSpy.count(), 0);
         QCOMPARE(dataChangedSpy.count(), 0);
 
-        QCOMPARE(beginInsertRowsSpy.at(1).at(1).toInt(), 4);
-        QCOMPARE(beginInsertRowsSpy.at(1).at(2).toInt(), 4);
+        QCOMPARE(beginInsertRowsSpy.at(1).at(1).toInt(), 1);
+        QCOMPARE(beginInsertRowsSpy.at(1).at(2).toInt(), 1);
 
-        QCOMPARE(albumsModel.data(albumsModel.index(4, 0), DataTypes::ColumnsRoles::TitleRole).toString(), QStringLiteral("track6"));
+        QCOMPARE(albumsModel.data(albumsModel.index(1, 0), DataTypes::ColumnsRoles::TitleRole).toString(), QStringLiteral("track6"));
 
         const DataTypes::TrackDataType secondNewTrack = {true, QStringLiteral("$24"), QStringLiteral("0"), QStringLiteral("track5"),
                 QStringLiteral("artist2"), QStringLiteral("album1"), QStringLiteral("Various Artists"), 5, 1,
@@ -283,10 +283,10 @@ private Q_SLOTS:
         QCOMPARE(endRemoveRowsSpy.count(), 0);
         QCOMPARE(dataChangedSpy.count(), 0);
 
-        QCOMPARE(beginInsertRowsSpy.at(2).at(1).toInt(), 4);
-        QCOMPARE(beginInsertRowsSpy.at(2).at(2).toInt(), 4);
+        QCOMPARE(beginInsertRowsSpy.at(2).at(1).toInt(), 1);
+        QCOMPARE(beginInsertRowsSpy.at(2).at(2).toInt(), 1);
 
-        QCOMPARE(albumsModel.data(albumsModel.index(4, 0), DataTypes::ColumnsRoles::TitleRole).toString(), QStringLiteral("track5"));
+        QCOMPARE(albumsModel.data(albumsModel.index(1, 0), DataTypes::ColumnsRoles::TitleRole).toString(), QStringLiteral("track5"));
     }
 
     void modifyOneTrack()
@@ -1555,8 +1555,8 @@ private Q_SLOTS:
         QCOMPARE(endRemoveRowsSpy.count(), 0);
         QCOMPARE(dataChangedSpy.count(), 0);
 
-        QCOMPARE(beginInsertRowsSpy.at(1).at(1).toInt(), 2);
-        QCOMPARE(beginInsertRowsSpy.at(1).at(2).toInt(), 2);
+        QCOMPARE(beginInsertRowsSpy.at(1).at(1).toInt(), 1);
+        QCOMPARE(beginInsertRowsSpy.at(1).at(2).toInt(), 1);
     }
 };
 

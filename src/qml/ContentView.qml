@@ -24,6 +24,19 @@ SplitView {
     property alias playListHiddenCachedWidth: playListContainer.hiddenCachedWidth
     readonly property alias playListPreferredWidth: playListContainer.preferredWidth
 
+    /**
+     * Give the playlist a readable width when none was chosen yet (first start),
+     * instead of leaving it at its minimum width where song titles do not fit.
+     */
+    function applyDefaultPlayListWidth() {
+        const defaultWidth = Math.round(Math.max(16 * Kirigami.Units.gridUnit,
+                                                 Math.min(20 * Kirigami.Units.gridUnit, contentViewContainer.width * 0.33)))
+        playListContainer.hiddenCachedWidth = defaultWidth
+        if (playListContainer.state === "playlistVisible") {
+            playListContainer.SplitView.preferredWidth = defaultWidth
+        }
+    }
+
     signal viewIndexChanged
 
     onViewIndexChanged: desktopSidebar.updateSidebarIndex()
@@ -143,6 +156,20 @@ SplitView {
         manager: ElisaApplication.musicManager
         database: ElisaApplication.musicManager.viewDatabase
         embeddedCategory: Kirigami.Settings.isMobile ? ElisaUtils.Unknown : ElisaApplication.embeddedView
+    }
+
+    Connections {
+        target: ElisaApplication
+
+        function onUseAlbumArtistInArtistsViewChanged() {
+            viewsData.refreshEmbeddedArtists()
+
+            // reload the page on screen so it picks up the new artist grouping
+            // (embedded sidebar artists are being reloaded, so skip those pages)
+            if (viewManager.viewIndex >= 0 && viewManager.viewIndex < viewsData.count()) {
+                viewManager.openView(viewManager.viewIndex)
+            }
+        }
     }
 
     // sidebar used on desktop

@@ -13,6 +13,7 @@ import QtQuick.Window
 import QtQuick.Layouts
 import QtQuick.Effects as FX
 import org.kde.kirigami as Kirigami
+import org.kde.kirigamiaddons.components as KAComponents
 import org.kde.elisa
 
 AbstractBrowserDelegate {
@@ -21,6 +22,29 @@ AbstractBrowserDelegate {
     readonly property bool hasActiveFocus: activeFocus || focusScope.activeFocus
 
     readonly property color textColor: highlighted || down ? Kirigami.Theme.highlightedTextColor : Kirigami.Theme.textColor
+
+    // artists without any album picture get a round badge with their initials
+    readonly property bool showArtistAvatar: imageFallbackUrl.toString().indexOf("view-media-artist") !== -1
+                                             && imageUrl.toString() === ""
+                                             && !(multipleImageUrls && multipleImageUrls.length > 0)
+
+    readonly property real coverRadius: Kirigami.Units.smallSpacing * 2
+
+    // modern rounded card instead of the square highlight
+    background: Rectangle {
+        radius: gridEntry.coverRadius + Kirigami.Units.smallSpacing
+        color: gridEntry.highlighted || gridEntry.down
+               ? Kirigami.Theme.highlightColor
+               : (gridEntry.hovered || gridEntry.hasActiveFocus)
+                 ? Qt.alpha(Kirigami.Theme.textColor, 0.08)
+                 : "transparent"
+
+        Behavior on color {
+            ColorAnimation {
+                duration: Kirigami.Units.shortDuration
+            }
+        }
+    }
 
     onClicked: hasChildren ? open() : enqueue()
 
@@ -45,13 +69,6 @@ AbstractBrowserDelegate {
 
             roundToIconSize: false
 
-            readonly property bool usingFallback: source === fallback 
-            layer.enabled: GraphicsInfo.api !== GraphicsInfo.Software && !usingFallback && !Kirigami.Settings.isMobile // don't use drop shadow on mobile
-            layer.effect: FX.MultiEffect {
-                shadowBlur: 0.8
-                shadowEnabled: true
-                shadowColor: palette.shadow
-            }
         }
 
         Component {
@@ -68,6 +85,21 @@ AbstractBrowserDelegate {
                 QuarterImage {imageSource: gridEntry.multipleImageUrls[1]}
                 QuarterImage {imageSource: gridEntry.multipleImageUrls[2]}
                 QuarterImage {imageSource: gridEntry.multipleImageUrls[3]}
+            }
+        }
+
+        Component {
+            id: artistAvatar
+            Item {
+                width: parent.width
+                height: parent.height
+
+                KAComponents.Avatar {
+                    anchors.centerIn: parent
+                    width: Math.round(parent.width * 0.86)
+                    height: width
+                    name: gridEntry.mainText
+                }
             }
         }
 
@@ -93,8 +125,43 @@ AbstractBrowserDelegate {
 
             active: gridEntry.delegateLoaded
 
-            sourceComponent: gridEntry.multipleImageUrls && gridEntry.multipleImageUrls.length == 4
-                                ? quartersCover : singleCover
+            // round the corners of album pictures (not of fallback icons or artist badges)
+            layer.enabled: GraphicsInfo.api !== GraphicsInfo.Software
+                           && !gridEntry.showArtistAvatar
+                           && gridEntry.imageUrl.toString() !== ""
+                           && !(gridEntry.multipleImageUrls && gridEntry.multipleImageUrls.length == 4)
+            layer.effect: FX.MultiEffect {
+                maskEnabled: true
+                maskSource: coverMask
+                maskThresholdMin: 0.5
+                maskSpreadAtMin: 1.0
+            }
+
+            sourceComponent: gridEntry.showArtistAvatar
+                                ? artistAvatar
+                                : (gridEntry.multipleImageUrls && gridEntry.multipleImageUrls.length == 4
+                                   ? quartersCover : singleCover)
+        }
+
+        // the cover area is taller than it is wide and the picture is centered in it,
+        // so the rounded shape must match the picture itself, not the whole area
+        Item {
+            id: coverMask
+            width: coverImageLoader.width
+            height: coverImageLoader.height
+            visible: false
+            layer.enabled: true
+            layer.smooth: true
+
+            Rectangle {
+                readonly property real side: Math.min(parent.width, parent.height)
+                readonly property var cover: coverImageLoader.item
+
+                anchors.centerIn: parent
+                width: cover && cover.paintedWidth > 0 ? cover.paintedWidth : side
+                height: cover && cover.paintedHeight > 0 ? cover.paintedHeight : side
+                radius: gridEntry.coverRadius
+            }
         }
 
         // ========== desktop hover actions ==========

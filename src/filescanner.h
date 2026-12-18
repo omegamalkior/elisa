@@ -33,13 +33,21 @@ public:
 
     QUrl searchForCoverFile(const QString &localFileName);
 
+    /// off: only real tags, nothing guessed from the file name or looked up (used when moving files)
+    void setGuessFromFileName(bool guess);
+
 private:
 
     void scanProperties(const QString &localFileName, DataTypes::TrackDataType &trackData);
 
+    /// artist and title from the file name, for songs without an artist tag
+    void fillInFromFileName(const QString &fileName, DataTypes::TrackDataType &trackData);
+
     bool checkEmbeddedCoverImage(const QString &localFileName);
 
     std::unique_ptr<FileScannerPrivate> d;
+
+    bool mGuessFromFileName = true;
 
 };
 

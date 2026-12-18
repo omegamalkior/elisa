@@ -5,6 +5,7 @@
   */
 
 #include "databaseinterface.h"
+#include "albumlookup.h"
 
 #include "databaseLogging.h"
 
@@ -19,6 +20,14 @@
 #include <QSqlError>
 
 #include <QFile>
+#include <QFileInfo>
+#include <QDataStream>
+#include <QCryptographicHash>
+#ifdef ELISA_ARTIST_MATCHING
+#include <fileref.h>
+#include <tfile.h>
+#include <tpropertymap.h>
+#endif
 #include <QMutex>
 #include <QVariant>
 #include <QAtomicInt>
@@ -32,6 +41,79 @@
 #include <algorithm>
 
 using namespace Qt::Literals::StringLiterals;
+
+namespace {
+
+// AlbumPath is a database grouping key. Keep FileName untouched so playback,
+// rescans and deletion still refer to the real file, including its CD folder.
+QString albumGroupingPath(const DataTypes::TrackDataType &track, const QString &directory)
+{
+    const auto url = track.resourceURI();
+    if (!url.isLocalFile() || !url.host().isEmpty() || track.discNumber() <= 0
+        || track.trackNumber() <= 0 || track.album().trimmed().isEmpty()) {
+        return directory;
+    }
+    const auto artist = track.albumArtist().trimmed().isEmpty() ? track.artist() : track.albumArtist();
+    if (artist.trimmed().isEmpty()) {
+        return directory;
+    }
+    const auto path = url.toLocalFile();
+    const auto folder = path.lastIndexOf(u'/');
+    const auto parent = path.lastIndexOf(u'/', folder - 1);
+    if (parent <= 0 || path.mid(parent + 1, folder - parent - 1).compare(
+            u"CD"_s + QString::number(track.discNumber()), Qt::CaseInsensitive) != 0) {
+        return directory;
+    }
+
+    // A separate key space avoids absorbing tracks directly in the parent.
+    // Scope the set to this edition directory and effective artist. Retain
+    // release-specific metadata when available, never the broader release group.
+    QByteArray identity;
+    QDataStream fields(&identity, QIODevice::WriteOnly);
+    fields.setVersion(QDataStream::Qt_6_0);
+    fields << artist << track.album();
+#ifdef ELISA_ARTIST_MATCHING
+    const auto fileName = QFile::encodeName(path);
+    const QFileInfo info(path);
+    if (!info.isFile() || !info.isReadable()) {
+        return directory;
+    }
+    TagLib::FileRef file(fileName.constData(), false);
+    if (file.isNull() || !file.file()->isValid()) {
+        return directory;
+    }
+    const auto tags = file.file()->properties();
+    for (const char *field : {"MUSICBRAINZ_ALBUMID", "EDITION", "CATALOGNUMBER", "BARCODE"}) {
+        const TagLib::String key(field, TagLib::String::Latin1);
+        const auto values = tags.value(key);
+        if (values.size() > 1) {
+            return directory;
+        }
+        fields << (values.isEmpty() ? QString{} : QString::fromStdString(values.front().to8Bit(true)));
+    }
+#endif
+    return u"elisa-disc-set:"_s + path.left(parent + 1)
+        + QString::fromLatin1(QCryptographicHash::hash(identity, QCryptographicHash::Sha256).toHex());
+}
+
+
+// Builds the "album artists only" flavour of an artist query by swapping the
+// conditions that match a track by either its artist or its album artist with
+// conditions that match by album artist (falling back to the track artist when
+// a track has no album artist tag).
+QString albumArtistQueryVariant(QString queryText, const QList<std::pair<QString, QString>> &replacements)
+{
+    for (const auto &[from, to] : replacements) {
+        if (!queryText.contains(from)) {
+            qCWarning(orgKdeElisaDatabase) << "albumArtistQueryVariant: condition not found in query" << from;
+        }
+        queryText.replace(from, to);
+    }
+
+    return queryText;
+}
+
+}
 
 class DatabaseInterfacePrivate
 {
@@ -199,7 +281,18 @@ public:
         , mSelectAllArtistsWithGenreFilterQuery(mTracksDatabase)
         , mSelectAllAlbumsShortWithGenreArtistFilterQuery(mTracksDatabase)
         , mSelectAllAlbumsShortWithArtistFilterQuery(mTracksDatabase)
+        , mSelectAllAlbumArtistsQuery(mTracksDatabase)
+        , mSelectAllAlbumArtistsWithGenreFilterQuery(mTracksDatabase)
+        , mSelectAllAlbumsShortWithAlbumArtistFilterQuery(mTracksDatabase)
+        , mSelectAllAlbumsShortWithGenreAlbumArtistFilterQuery(mTracksDatabase)
+        , mSelectTracksFromAlbumArtist(mTracksDatabase)
+        , mSelectTracksFromAlbumArtistAndGenre(mTracksDatabase)
+        , mSelectUpToFourLatestCoversFromAlbumArtistNameQuery(mTracksDatabase)
+        , mSelectArtistIsAlbumArtistQuery(mTracksDatabase)
+        , mSelectTrackEffectiveAlbumArtistQuery(mTracksDatabase)
+        , mCountAlbumArtistTracksQuery(mTracksDatabase)
         , mSelectAllRecentlyPlayedTracksQuery(mTracksDatabase)
+        , mSelectAllRecentlyAddedTracksQuery(mTracksDatabase)
         , mSelectAllFrequentlyPlayedTracksQuery(mTracksDatabase)
         , mClearTracksDataTable(mTracksDatabase)
         , mClearTracksTable(mTracksDatabase)
@@ -383,7 +476,30 @@ public:
 
     QSqlQuery mSelectAllAlbumsShortWithArtistFilterQuery;
 
+    // variants used when the Artists view only lists album artists
+    QSqlQuery mSelectAllAlbumArtistsQuery;
+
+    QSqlQuery mSelectAllAlbumArtistsWithGenreFilterQuery;
+
+    QSqlQuery mSelectAllAlbumsShortWithAlbumArtistFilterQuery;
+
+    QSqlQuery mSelectAllAlbumsShortWithGenreAlbumArtistFilterQuery;
+
+    QSqlQuery mSelectTracksFromAlbumArtist;
+
+    QSqlQuery mSelectTracksFromAlbumArtistAndGenre;
+
+    QSqlQuery mSelectUpToFourLatestCoversFromAlbumArtistNameQuery;
+
+    QSqlQuery mSelectArtistIsAlbumArtistQuery;
+
+    QSqlQuery mSelectTrackEffectiveAlbumArtistQuery;
+
+    QSqlQuery mCountAlbumArtistTracksQuery;
+
     QSqlQuery mSelectAllRecentlyPlayedTracksQuery;
+
+    QSqlQuery mSelectAllRecentlyAddedTracksQuery;
 
     QSqlQuery mSelectAllFrequentlyPlayedTracksQuery;
 
@@ -628,6 +744,29 @@ DataTypes::ListTrackDataType DatabaseInterface::recentlyPlayedTracksData(int cou
     return result;
 }
 
+DataTypes::ListTrackDataType DatabaseInterface::recentlyAddedTracksData(int count)
+{
+    auto result = DataTypes::ListTrackDataType{};
+
+    if (!d) {
+        return result;
+    }
+
+    auto transactionResult = startTransaction();
+    if (!transactionResult) {
+        return result;
+    }
+
+    result = internalRecentlyAddedTracksData(count);
+
+    transactionResult = finishTransaction();
+    if (!transactionResult) {
+        return result;
+    }
+
+    return result;
+}
+
 DataTypes::ListTrackDataType DatabaseInterface::frequentlyPlayedTracksData(int count)
 {
     auto result = DataTypes::ListTrackDataType{};
@@ -687,10 +826,15 @@ DataTypes::ListAlbumDataType DatabaseInterface::allAlbumsDataByGenreAndArtist(co
         return result;
     }
 
-    d->mSelectAllAlbumsShortWithGenreArtistFilterQuery.bindValue(QStringLiteral(":artistFilter"), artist);
-    d->mSelectAllAlbumsShortWithGenreArtistFilterQuery.bindValue(QStringLiteral(":genreFilter"), genre);
+    auto &albumsQuery = useAlbumArtistInArtistsView() ? d->mSelectAllAlbumsShortWithGenreAlbumArtistFilterQuery : d->mSelectAllAlbumsShortWithGenreArtistFilterQuery;
 
-    result = internalAllAlbumsPartialData(d->mSelectAllAlbumsShortWithGenreArtistFilterQuery);
+    albumsQuery.bindValue(QStringLiteral(":artistFilter"), artist);
+    albumsQuery.bindValue(QStringLiteral(":genreFilter"), genre);
+
+    result = internalAllAlbumsPartialData(albumsQuery);
+    for (auto &album : result) {
+        album[DataTypes::ContainerDataRole] = QStringList{artist, genre};
+    }
 
     transactionResult = finishTransaction();
     if (!transactionResult) {
@@ -713,9 +857,22 @@ DataTypes::ListAlbumDataType DatabaseInterface::allAlbumsDataByArtist(const QStr
         return result;
     }
 
-    d->mSelectAllAlbumsShortWithArtistFilterQuery.bindValue(QStringLiteral(":artistFilter"), artist);
+    const auto useAlbumArtist = useAlbumArtistInArtistsView();
+    auto &albumsQuery = useAlbumArtist ? d->mSelectAllAlbumsShortWithAlbumArtistFilterQuery : d->mSelectAllAlbumsShortWithArtistFilterQuery;
 
-    result = internalAllAlbumsPartialData(d->mSelectAllAlbumsShortWithArtistFilterQuery);
+    albumsQuery.bindValue(QStringLiteral(":artistFilter"), artist);
+
+    result = internalAllAlbumsPartialData(albumsQuery);
+
+    // an artist page can also be opened for a track artist (e.g. from the now
+    // playing view); if they have no album of their own, show where they appear
+    if (useAlbumArtist && result.isEmpty()) {
+        d->mSelectAllAlbumsShortWithArtistFilterQuery.bindValue(QStringLiteral(":artistFilter"), artist);
+        result = internalAllAlbumsPartialData(d->mSelectAllAlbumsShortWithArtistFilterQuery);
+    }
+    for (auto &album : result) {
+        album[DataTypes::ContainerDataRole] = QStringList{artist};
+    }
 
     transactionResult = finishTransaction();
     if (!transactionResult) {
@@ -784,7 +941,7 @@ DataTypes::ListArtistDataType DatabaseInterface::allArtistsData()
         return result;
     }
 
-    result = internalAllArtistsPartialData(d->mSelectAllArtistsQuery);
+    result = internalAllArtistsPartialData(useAlbumArtistInArtistsView() ? d->mSelectAllAlbumArtistsQuery : d->mSelectAllArtistsQuery);
 
     transactionResult = finishTransaction();
     if (!transactionResult) {
@@ -809,9 +966,11 @@ DataTypes::ListArtistDataType DatabaseInterface::allArtistsDataByGenre(const QSt
         return result;
     }
 
-    d->mSelectAllArtistsWithGenreFilterQuery.bindValue(QStringLiteral(":genreFilter"), genre);
+    auto &artistsQuery = useAlbumArtistInArtistsView() ? d->mSelectAllAlbumArtistsWithGenreFilterQuery : d->mSelectAllArtistsWithGenreFilterQuery;
 
-    result = internalAllArtistsPartialData(d->mSelectAllArtistsWithGenreFilterQuery);
+    artistsQuery.bindValue(QStringLiteral(":genreFilter"), genre);
+
+    result = internalAllArtistsPartialData(artistsQuery);
 
     transactionResult = finishTransaction();
     if (!transactionResult) {
@@ -935,6 +1094,17 @@ DataTypes::ListTrackDataType DatabaseInterface::tracksDataFromAuthor(const QStri
     }
 
     allTracks = internalTracksFromAuthor(ArtistName);
+    // Mirror the guest-only fallback in allAlbumsDataByArtist.
+    if (allTracks.isEmpty() && useAlbumArtistInArtistsView()) {
+        auto &query = d->mSelectTracksFromArtist;
+        query.bindValue(QStringLiteral(":artistName"), ArtistName);
+        if (execQuery(query)) {
+            while (query.next()) {
+                allTracks.append(buildTrackDataFromDatabaseRecord(query.record()));
+            }
+        }
+        query.finish();
+    }
 
     transactionResult = finishTransaction();
     if (!transactionResult) {
@@ -1142,7 +1312,18 @@ void DatabaseInterface::insertTracksList(const DataTypes::ListTrackDataType &tra
 
     initChangesTrackers();
 
+    QSet<QUrl> hiddenFiles;
+    {
+        QMutexLocker locker(&mHiddenFilesMutex);
+        hiddenFiles = mHiddenFiles;
+    }
+
     for(const auto &oneTrack : tracks) {
+        if (!hiddenFiles.isEmpty() && hiddenFiles.contains(oneTrack.resourceURI())) {
+            // the user hid this file: keep it out of the library
+            continue;
+        }
+
         switch (oneTrack.elementType())
         {
         case ElisaUtils::Track:
@@ -1203,7 +1384,33 @@ void DatabaseInterface::insertTracksList(const DataTypes::ListTrackDataType &tra
 
     DataTypes::ListArtistDataType newArtists;
     for (auto newArtistId : std::as_const(d->mInsertedArtists)) {
+        if (useAlbumArtistInArtistsView() && !artistIsAlbumArtist(newArtistId)) {
+            continue;
+        }
         newArtists.push_back(internalOneArtistPartialData(newArtistId));
+    }
+
+    if (useAlbumArtistInArtistsView()) {
+        // An artist first stored as a guest on someone else's album was not
+        // announced above. When their own album arrives in a later batch they
+        // become an album artist: announce them now, exactly once (when all of
+        // their album artist tracks are from this batch).
+        QHash<QString, int> albumArtistTracksInBatch;
+        for (auto trackId : std::as_const(d->mInsertedTracks)) {
+            const auto name = internalEffectiveAlbumArtist(trackId);
+            if (!name.isEmpty()) {
+                ++albumArtistTracksInBatch[name];
+            }
+        }
+        for (auto it = albumArtistTracksInBatch.cbegin(); it != albumArtistTracksInBatch.cend(); ++it) {
+            const auto artistId = internalArtistIdFromName(it.key());
+            if (artistId == 0 || d->mInsertedArtists.contains(artistId)) {
+                continue; // unknown, or already handled above
+            }
+            if (internalAlbumArtistTracksCount(it.key()) == it.value()) {
+                newArtists.push_back(internalOneArtistPartialData(artistId));
+            }
+        }
     }
 
     DataTypes::ListGenreDataType newGenres;
@@ -3908,6 +4115,39 @@ void DatabaseInterface::initDataQueries()
     }
 
     {
+        // Match the edition folder before checking the nullable album artist.
+        QSqlQuery indexQuery(d->mTracksDatabase);
+        // A missing tag can fall back to the track artist. Keep the title and
+        // edition folder indexable even when that match needs an OR.
+        if (!indexQuery.exec(u"CREATE INDEX IF NOT EXISTS TracksTitlePathIndex ON Tracks(AlbumTitle, AlbumPath, AlbumArtistName)"_s)) {
+            qCWarning(orgKdeElisaDatabase) << "Cannot index track folders" << indexQuery.lastError();
+        }
+        if (!indexQuery.exec(u"CREATE INDEX IF NOT EXISTS AlbumsTitlePathIndex ON Albums(Title, AlbumPath, ArtistName)"_s)) {
+            qCWarning(orgKdeElisaDatabase) << "Cannot index album folders" << indexQuery.lastError();
+        }
+        // Preserve the stored tags. An untagged track belongs to the untagged
+        // album if present, otherwise to a unique release or its own artist.
+        const auto albumMatches = uR"(
+CREATE TEMP VIEW IF NOT EXISTS AlbumMatches AS
+SELECT a.*,
+    CASE
+        WHEN a.ArtistName IS NULL OR EXISTS (
+            SELECT 1 FROM Albums b WHERE b.Title=a.Title AND b.AlbumPath=a.AlbumPath AND b.ArtistName IS NULL
+        ) THEN 'exact'
+        WHEN EXISTS (
+            SELECT 1 FROM Albums b WHERE b.Title=a.Title AND b.AlbumPath=a.AlbumPath AND b.ID<>a.ID
+        ) THEN 'artist'
+        ELSE 'single'
+    END AS Fallback
+FROM Albums a
+)"_s;
+        if (!indexQuery.exec(albumMatches)) {
+            qCCritical(orgKdeElisaDatabase) << "Cannot resolve album membership" << indexQuery.lastError();
+            Q_EMIT databaseError();
+        }
+    }
+
+    {
         auto selectAlbumQueryText =
             uR"(
 SELECT 
@@ -3916,20 +4156,16 @@ album.`Title`,
 album.`ArtistName`, 
 album.`AlbumPath`, 
 album.`CoverFileName`, 
-(
-SELECT 
-COUNT(*) 
-FROM 
-`Tracks` tracks3 
-WHERE 
-tracks3.`AlbumTitle` = album.`Title` AND 
-(tracks3.`AlbumArtistName` = album.`ArtistName` OR 
-(tracks3.`AlbumArtistName` IS NULL AND 
-album.`ArtistName` IS NULL
-)
-) AND 
-tracks3.`AlbumPath` = album.`AlbumPath` 
-) as `TracksCount`, 
+COUNT(CASE WHEN tracks.`Priority` = 1 THEN 1 WHEN tracks.`Priority` = (
+    SELECT MIN(other.`Priority`) FROM `Tracks` other
+    WHERE other.`Title` = tracks.`Title`
+      AND other.`ArtistName` IS tracks.`ArtistName`
+      AND other.`AlbumTitle` = tracks.`AlbumTitle`
+      AND other.`AlbumArtistName` IS tracks.`AlbumArtistName`
+      AND other.`AlbumPath` = tracks.`AlbumPath`
+      AND other.`TrackNumber` IS tracks.`TrackNumber`
+      AND other.`DiscNumber` IS tracks.`DiscNumber`
+) THEN 1 END) as `TracksCount`,
 (
 SELECT 
 COUNT(DISTINCT tracks2.DiscNumber) <= 1 
@@ -3937,11 +4173,8 @@ FROM
 `Tracks` tracks2 
 WHERE 
 tracks2.`AlbumTitle` = album.`Title` AND 
-(tracks2.`AlbumArtistName` = album.`ArtistName` OR 
-(tracks2.`AlbumArtistName` IS NULL AND 
-album.`ArtistName` IS NULL
-)
-) AND 
+(tracks2.`AlbumArtistName` IS album.`ArtistName` OR (tracks2.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracks2.`ArtistName` = album.`ArtistName`)))) AND
 tracks2.`AlbumPath` = album.`AlbumPath` 
 ) as `IsSingleDiscAlbum`, 
 COUNT(DISTINCT tracks.`ArtistName`) as ArtistsCount, 
@@ -3955,24 +4188,16 @@ FROM
 WHERE 
 tracksCover.`HasEmbeddedCover` = 1 AND 
 tracksCover.`AlbumTitle` = album.`Title` AND 
-(tracksCover.`AlbumArtistName` = album.`ArtistName` OR 
-(tracksCover.`AlbumArtistName` IS NULL AND 
-album.`ArtistName` IS NULL 
-) 
-) AND 
+(tracksCover.`AlbumArtistName` IS album.`ArtistName` OR (tracksCover.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracksCover.`ArtistName` = album.`ArtistName`)))) AND
 tracksCover.`AlbumPath` = album.`AlbumPath` 
 ) as EmbeddedCover 
 FROM 
-`Albums` album LEFT JOIN 
+AlbumMatches album LEFT JOIN 
 `Tracks` tracks ON 
 tracks.`AlbumTitle` = album.`Title` AND 
-(
-tracks.`AlbumArtistName` = album.`ArtistName` OR 
-(
-tracks.`AlbumArtistName` IS NULL AND 
-album.`ArtistName` IS NULL
-)
-) AND 
+(tracks.`AlbumArtistName` IS album.`ArtistName` OR (tracks.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracks.`ArtistName` = album.`ArtistName`)))) AND
 tracks.`AlbumPath` = album.`AlbumPath`
 LEFT JOIN 
 `Genre` genres ON tracks.`Genre` = genres.`Name` 
@@ -4032,11 +4257,8 @@ FROM
 `Tracks` tracks2 
 WHERE 
 tracks2.`AlbumTitle` = album.`Title` AND 
-(tracks2.`AlbumArtistName` = album.`ArtistName` OR 
-(tracks2.`AlbumArtistName` IS NULL AND 
-album.`ArtistName` IS NULL
-)
-) AND 
+(tracks2.`AlbumArtistName` IS album.`ArtistName` OR (tracks2.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracks2.`ArtistName` = album.`ArtistName`)))) AND
 tracks2.`AlbumPath` = album.`AlbumPath` 
 ) as `IsSingleDiscAlbum`, 
 ( 
@@ -4046,27 +4268,31 @@ FROM
 WHERE 
 tracksCover.`HasEmbeddedCover` = 1 AND 
 tracksCover.`AlbumTitle` = album.`Title` AND 
-(tracksCover.`AlbumArtistName` = album.`ArtistName` OR 
-(tracksCover.`AlbumArtistName` IS NULL AND 
-album.`ArtistName` IS NULL 
-) 
-) AND 
+(tracksCover.`AlbumArtistName` IS album.`ArtistName` OR (tracksCover.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracksCover.`ArtistName` = album.`ArtistName`)))) AND
 tracksCover.`AlbumPath` = album.`AlbumPath` 
-) as EmbeddedCover 
+) as EmbeddedCover,
+COUNT(CASE WHEN tracks.`Priority` = 1 THEN 1 WHEN tracks.`Priority` = (
+    SELECT MIN(other.`Priority`) FROM `Tracks` other
+    WHERE other.`Title` = tracks.`Title`
+      AND other.`ArtistName` IS tracks.`ArtistName`
+      AND other.`AlbumTitle` = tracks.`AlbumTitle`
+      AND other.`AlbumArtistName` IS tracks.`AlbumArtistName`
+      AND other.`AlbumPath` = tracks.`AlbumPath`
+      AND other.`TrackNumber` IS tracks.`TrackNumber`
+      AND other.`DiscNumber` IS tracks.`DiscNumber`
+) THEN 1 END) as `TracksCount`
 FROM 
-`Albums` album, 
+AlbumMatches album, 
 `Tracks` tracks LEFT JOIN 
 `Genre` genres ON tracks.`Genre` = genres.`Name` 
 WHERE 
 tracks.`AlbumTitle` = album.`Title` AND 
-(tracks.`AlbumArtistName` = album.`ArtistName` OR 
-(tracks.`AlbumArtistName` IS NULL AND 
-album.`ArtistName` IS NULL
-) 
-) AND 
+(tracks.`AlbumArtistName` IS album.`ArtistName` OR (tracks.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracks.`ArtistName` = album.`ArtistName`)))) AND
 tracks.`AlbumPath` = album.`AlbumPath` 
 GROUP BY album.`ID`, album.`Title`, album.`AlbumPath` 
-ORDER BY album.`Title` COLLATE NOCASE
+ORDER BY album.`Title` COLLATE NOCASE, album.`AlbumPath`, album.`ID`
 )"_s;
 
         auto result = prepareQuery(d->mSelectAllAlbumsShortQuery, selectAllAlbumsText);
@@ -4100,11 +4326,8 @@ FROM
 `Tracks` tracks2 
 WHERE 
 tracks2.`AlbumTitle` = album.`Title` AND 
-(tracks2.`AlbumArtistName` = album.`ArtistName` OR 
-(tracks2.`AlbumArtistName` IS NULL AND 
-album.`ArtistName` IS NULL
-)
-) AND 
+(tracks2.`AlbumArtistName` IS album.`ArtistName` OR (tracks2.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracks2.`ArtistName` = album.`ArtistName`)))) AND
 tracks2.`AlbumPath` = album.`AlbumPath` 
 ) as `IsSingleDiscAlbum`, 
 ( 
@@ -4114,11 +4337,8 @@ FROM
 WHERE 
 tracksCover.`HasEmbeddedCover` = 1 AND 
 tracksCover.`AlbumTitle` = album.`Title` AND 
-(tracksCover.`AlbumArtistName` = album.`ArtistName` OR 
-(tracksCover.`AlbumArtistName` IS NULL AND 
-album.`ArtistName` IS NULL 
-) 
-) AND 
+(tracksCover.`AlbumArtistName` IS album.`ArtistName` OR (tracksCover.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracksCover.`ArtistName` = album.`ArtistName`)))) AND
 tracksCover.`AlbumPath` = album.`AlbumPath` 
 ) as EmbeddedCover, 
 ( 
@@ -4126,8 +4346,11 @@ SELECT COUNT(tracksCount.`ID`)
 FROM 
 `Tracks` tracksCount 
 WHERE 
-tracksCount.`Genre` = genres.`Name` AND 
+tracksCount.`Genre` = :genreFilter AND
 tracksCount.`AlbumTitle` = album.`Title` AND 
+tracksCount.`AlbumPath` = album.`AlbumPath` AND
+(tracksCount.`AlbumArtistName` IS album.`ArtistName` OR (tracksCount.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracksCount.`ArtistName` = album.`ArtistName`)))) AND
 (tracksCount.`AlbumArtistName` = :artistFilter OR 
 (tracksCount.`ArtistName` = :artistFilter 
 ) 
@@ -4138,42 +4361,45 @@ MIN(`Priority`)
 FROM 
 `Tracks` tracks2 
 WHERE 
+tracksCount.`AlbumTitle` IS tracks2.`AlbumTitle` AND
+tracksCount.`TrackNumber` IS tracks2.`TrackNumber` AND
+tracksCount.`DiscNumber` IS tracks2.`DiscNumber` AND
 tracksCount.`Title` = tracks2.`Title` AND 
-(tracksCount.`ArtistName` IS NULL OR tracksCount.`ArtistName` = tracks2.`ArtistName`) AND 
-(tracksCount.`AlbumArtistName` IS NULL OR tracksCount.`AlbumArtistName` = tracks2.`AlbumArtistName`) AND 
-(tracksCount.`AlbumPath` IS NULL OR tracksCount.`AlbumPath` = tracks2.`AlbumPath`) 
+tracksCount.`ArtistName` IS tracks2.`ArtistName` AND
+tracksCount.`AlbumArtistName` IS tracks2.`AlbumArtistName` AND
+tracksCount.`AlbumPath` IS tracks2.`AlbumPath`
 ) 
 ) as TracksCount 
 FROM 
-`Albums` album, 
+AlbumMatches album, 
 `Tracks` tracks LEFT JOIN 
 `Genre` genres ON tracks.`Genre` = genres.`Name` 
 WHERE 
 tracks.`AlbumTitle` = album.`Title` AND 
-(tracks.`AlbumArtistName` = album.`ArtistName` OR 
-(tracks.`AlbumArtistName` IS NULL AND 
-album.`ArtistName` IS NULL
-)
+(tracks.`AlbumArtistName` IS album.`ArtistName` OR (tracks.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracks.`ArtistName` = album.`ArtistName`)))) AND
+tracks.`AlbumPath` = album.`AlbumPath` AND
+album.`ID` IN (
+  SELECT matched.`ID`
+  FROM `Tracks` tracksOfArtist
+  JOIN AlbumMatches matched ON matched.`Title` = tracksOfArtist.`AlbumTitle`
+    AND matched.`AlbumPath` = tracksOfArtist.`AlbumPath`
+    AND (tracksOfArtist.`AlbumArtistName` IS matched.`ArtistName` OR (tracksOfArtist.`AlbumArtistName` IS NULL AND
+    (matched.Fallback = 'single' OR (matched.Fallback = 'artist' AND tracksOfArtist.`ArtistName` = matched.`ArtistName`))))
+  WHERE tracksOfArtist.`ArtistName` = :artistFilter OR tracksOfArtist.`AlbumArtistName` = :artistFilter 
 ) AND 
-tracks.`AlbumPath` = album.`AlbumPath` AND 
 EXISTS (
-  SELECT tracks2.`Genre` 
-  FROM 
-  `Tracks` tracks2, 
-  `Genre` genre2 
-  WHERE 
-  tracks2.`AlbumTitle` = album.`Title` AND 
-  (tracks2.`AlbumArtistName` = album.`ArtistName` OR 
-   (tracks2.`AlbumArtistName` IS NULL AND 
-    album.`ArtistName` IS NULL
-   )
-  ) AND 
-  tracks2.`Genre` = genre2.`Name` AND 
-  genre2.`Name` = :genreFilter AND 
+  SELECT 1 FROM `Tracks` tracks2
+  WHERE tracks2.`AlbumTitle` = album.`Title` AND
+  tracks2.`AlbumPath` = album.`AlbumPath` AND
+  (tracks2.`AlbumArtistName` IS album.`ArtistName` OR (tracks2.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracks2.`ArtistName` = album.`ArtistName`)))) AND
+  tracks2.`Genre` = :genreFilter AND
   (tracks2.`ArtistName` = :artistFilter OR tracks2.`AlbumArtistName` = :artistFilter) 
 ) 
 GROUP BY album.`ID`, album.`Title`, album.`AlbumPath` 
-ORDER BY album.`Title` COLLATE NOCASE
+HAVING TracksCount > 0
+ORDER BY album.`Title` COLLATE NOCASE, album.`AlbumPath`, album.`ID`
 )"_s;
 
         auto result = prepareQuery(d->mSelectAllAlbumsShortWithGenreArtistFilterQuery, selectAllAlbumsText);
@@ -4183,6 +4409,22 @@ ORDER BY album.`Title` COLLATE NOCASE
             qCCritical(orgKdeElisaDatabase) << "DatabaseInterface::initDataQueries" << d->mSelectAllAlbumsShortWithGenreArtistFilterQuery.lastError();
 
             Q_EMIT databaseError();
+        }
+
+        {
+            const auto albumArtistText = albumArtistQueryVariant(selectAllAlbumsText, {
+                {u"tracksCount.`ArtistName` = :artistFilter"_s, u"tracksCount.`AlbumArtistName` IS NULL AND tracksCount.`ArtistName` = :artistFilter"_s},
+                {u"(tracks2.`ArtistName` = :artistFilter OR tracks2.`AlbumArtistName` = :artistFilter)"_s, u"(tracks2.`AlbumArtistName` = :artistFilter OR (tracks2.`AlbumArtistName` IS NULL AND tracks2.`ArtistName` = :artistFilter))"_s}
+            });
+
+            auto albumArtistResult = prepareQuery(d->mSelectAllAlbumsShortWithGenreAlbumArtistFilterQuery, albumArtistText);
+
+            if (!albumArtistResult) {
+                qCCritical(orgKdeElisaDatabase) << "DatabaseInterface::initDataQueries" << d->mSelectAllAlbumsShortWithGenreAlbumArtistFilterQuery.lastQuery();
+                qCCritical(orgKdeElisaDatabase) << "DatabaseInterface::initDataQueries" << d->mSelectAllAlbumsShortWithGenreAlbumArtistFilterQuery.lastError();
+
+                Q_EMIT databaseError();
+            }
         }
     }
 
@@ -4207,11 +4449,8 @@ FROM
 `Tracks` tracks2 
 WHERE 
 tracks2.`AlbumTitle` = album.`Title` AND 
-(tracks2.`AlbumArtistName` = album.`ArtistName` OR 
-(tracks2.`AlbumArtistName` IS NULL AND 
-album.`ArtistName` IS NULL
-)
-) AND 
+(tracks2.`AlbumArtistName` IS album.`ArtistName` OR (tracks2.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracks2.`ArtistName` = album.`ArtistName`)))) AND
 tracks2.`AlbumPath` = album.`AlbumPath` 
 ) as `IsSingleDiscAlbum`, 
 ( 
@@ -4221,11 +4460,8 @@ FROM
 WHERE 
 tracksCover.`HasEmbeddedCover` = 1 AND 
 tracksCover.`AlbumTitle` = album.`Title` AND 
-(tracksCover.`AlbumArtistName` = album.`ArtistName` OR 
-(tracksCover.`AlbumArtistName` IS NULL AND 
-album.`ArtistName` IS NULL 
-) 
-) AND 
+(tracksCover.`AlbumArtistName` IS album.`ArtistName` OR (tracksCover.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracksCover.`ArtistName` = album.`ArtistName`)))) AND
 tracksCover.`AlbumPath` = album.`AlbumPath` 
 ) as EmbeddedCover, 
 ( 
@@ -4234,6 +4470,9 @@ FROM
 `Tracks` tracksCount 
 WHERE 
 tracksCount.`AlbumTitle` = album.`Title` AND 
+tracksCount.`AlbumPath` = album.`AlbumPath` AND
+(tracksCount.`AlbumArtistName` IS album.`ArtistName` OR (tracksCount.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracksCount.`ArtistName` = album.`ArtistName`)))) AND
 (tracksCount.`AlbumArtistName` = :artistFilter OR 
 (tracksCount.`ArtistName` = :artistFilter 
 ) 
@@ -4244,41 +4483,46 @@ MIN(`Priority`)
 FROM 
 `Tracks` tracks2 
 WHERE 
+tracksCount.`AlbumTitle` IS tracks2.`AlbumTitle` AND
+tracksCount.`TrackNumber` IS tracks2.`TrackNumber` AND
+tracksCount.`DiscNumber` IS tracks2.`DiscNumber` AND
 tracksCount.`Title` = tracks2.`Title` AND 
-(tracksCount.`ArtistName` IS NULL OR tracksCount.`ArtistName` = tracks2.`ArtistName`) AND 
-(tracksCount.`AlbumArtistName` IS NULL OR tracksCount.`AlbumArtistName` = tracks2.`AlbumArtistName`) AND 
-(tracksCount.`AlbumPath` IS NULL OR tracksCount.`AlbumPath` = tracks2.`AlbumPath`) 
+tracksCount.`ArtistName` IS tracks2.`ArtistName` AND
+tracksCount.`AlbumArtistName` IS tracks2.`AlbumArtistName` AND
+tracksCount.`AlbumPath` IS tracks2.`AlbumPath`
 ) 
 ) as TracksCount 
 FROM 
-`Albums` album, 
+AlbumMatches album, 
 `Tracks` tracks LEFT JOIN 
 `Genre` genres ON tracks.`Genre` = genres.`Name` 
 WHERE 
 tracks.`AlbumTitle` = album.`Title` AND 
-(tracks.`AlbumArtistName` = album.`ArtistName` OR 
-(tracks.`AlbumArtistName` IS NULL AND 
-album.`ArtistName` IS NULL
-)
+(tracks.`AlbumArtistName` IS album.`ArtistName` OR (tracks.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracks.`ArtistName` = album.`ArtistName`)))) AND
+tracks.`AlbumPath` = album.`AlbumPath` AND
+album.`ID` IN (
+  SELECT matched.`ID`
+  FROM `Tracks` tracksOfArtist
+  JOIN AlbumMatches matched ON matched.`Title` = tracksOfArtist.`AlbumTitle`
+    AND matched.`AlbumPath` = tracksOfArtist.`AlbumPath`
+    AND (tracksOfArtist.`AlbumArtistName` IS matched.`ArtistName` OR (tracksOfArtist.`AlbumArtistName` IS NULL AND
+    (matched.Fallback = 'single' OR (matched.Fallback = 'artist' AND tracksOfArtist.`ArtistName` = matched.`ArtistName`))))
+  WHERE tracksOfArtist.`ArtistName` = :artistFilter OR tracksOfArtist.`AlbumArtistName` = :artistFilter 
 ) AND 
-tracks.`AlbumPath` = album.`AlbumPath` AND 
 EXISTS (
   SELECT tracks2.`Genre` 
   FROM 
   `Tracks` tracks2 
   WHERE 
   tracks2.`AlbumTitle` = album.`Title` AND 
-  ( 
-    tracks2.`AlbumArtistName` = album.`ArtistName` OR 
-    ( 
-      tracks2.`AlbumArtistName` IS NULL AND 
-      album.`ArtistName` IS NULL 
-    )
-  ) AND 
+  tracks2.`AlbumPath` = album.`AlbumPath` AND
+  (tracks2.`AlbumArtistName` IS album.`ArtistName` OR (tracks2.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracks2.`ArtistName` = album.`ArtistName`)))) AND
   (tracks2.`ArtistName` = :artistFilter OR tracks2.`AlbumArtistName` = :artistFilter) 
 ) 
 GROUP BY album.`ID`, album.`Title`, album.`AlbumPath` 
-ORDER BY album.`Title` COLLATE NOCASE
+ORDER BY album.`Title` COLLATE NOCASE, album.`AlbumPath`, album.`ID`
 )"_s;
 
         auto result = prepareQuery(d->mSelectAllAlbumsShortWithArtistFilterQuery, selectAllAlbumsText);
@@ -4288,6 +4532,22 @@ ORDER BY album.`Title` COLLATE NOCASE
             qCCritical(orgKdeElisaDatabase) << "DatabaseInterface::initDataQueries" << d->mSelectAllAlbumsShortWithArtistFilterQuery.lastError();
 
             Q_EMIT databaseError();
+        }
+
+        {
+            const auto albumArtistText = albumArtistQueryVariant(selectAllAlbumsText, {
+                {u"tracksCount.`ArtistName` = :artistFilter"_s, u"tracksCount.`AlbumArtistName` IS NULL AND tracksCount.`ArtistName` = :artistFilter"_s},
+                {u"(tracks2.`ArtistName` = :artistFilter OR tracks2.`AlbumArtistName` = :artistFilter)"_s, u"(tracks2.`AlbumArtistName` = :artistFilter OR (tracks2.`AlbumArtistName` IS NULL AND tracks2.`ArtistName` = :artistFilter))"_s}
+            });
+
+            auto albumArtistResult = prepareQuery(d->mSelectAllAlbumsShortWithAlbumArtistFilterQuery, albumArtistText);
+
+            if (!albumArtistResult) {
+                qCCritical(orgKdeElisaDatabase) << "DatabaseInterface::initDataQueries" << d->mSelectAllAlbumsShortWithAlbumArtistFilterQuery.lastQuery();
+                qCCritical(orgKdeElisaDatabase) << "DatabaseInterface::initDataQueries" << d->mSelectAllAlbumsShortWithAlbumArtistFilterQuery.lastError();
+
+                Q_EMIT databaseError();
+            }
         }
     }
 
@@ -4312,6 +4572,78 @@ ORDER BY artists.`Name` COLLATE NOCASE
 
             Q_EMIT databaseError();
         }
+
+        {
+            auto selectAllAlbumArtistsText =
+                uR"(
+SELECT artists.`ID`, 
+artists.`Name`, 
+GROUP_CONCAT(genres.`Name`, ', ') as AllGenres 
+FROM `Artists` artists  LEFT JOIN 
+`Tracks` tracks ON (tracks.`AlbumArtistName` = artists.`Name` OR (tracks.`AlbumArtistName` IS NULL AND tracks.`ArtistName` = artists.`Name`)) LEFT JOIN 
+`Genre` genres ON tracks.`Genre` = genres.`Name` 
+WHERE 
+EXISTS (
+  SELECT tracks2.`ID` 
+  FROM 
+  `Tracks` tracks2 
+  WHERE 
+  tracks2.`AlbumArtistName` = artists.`Name` OR 
+  (tracks2.`AlbumArtistName` IS NULL AND tracks2.`ArtistName` = artists.`Name`) 
+) 
+GROUP BY artists.`ID` 
+ORDER BY artists.`Name` COLLATE NOCASE
+)"_s;
+
+            auto albumArtistResult = prepareQuery(d->mSelectAllAlbumArtistsQuery, selectAllAlbumArtistsText);
+
+            if (!albumArtistResult) {
+                qCCritical(orgKdeElisaDatabase) << "DatabaseInterface::initDataQueries" << d->mSelectAllAlbumArtistsQuery.lastQuery();
+                qCCritical(orgKdeElisaDatabase) << "DatabaseInterface::initDataQueries" << d->mSelectAllAlbumArtistsQuery.lastError();
+
+                Q_EMIT databaseError();
+            }
+        }
+
+        {
+            auto selectArtistIsAlbumArtistText =
+                uR"(
+SELECT 1 
+FROM 
+`Tracks` tracks, 
+`Artists` artists 
+WHERE 
+artists.`ID` = :artistId AND 
+(tracks.`AlbumArtistName` = artists.`Name` OR 
+(tracks.`AlbumArtistName` IS NULL AND tracks.`ArtistName` = artists.`Name`)) 
+LIMIT 1
+)"_s;
+
+            auto albumArtistResult = prepareQuery(d->mSelectArtistIsAlbumArtistQuery, selectArtistIsAlbumArtistText);
+
+            // the artist a track is listed under in album artist mode
+            const auto selectTrackEffectiveAlbumArtistText = uR"(
+SELECT COALESCE(tracks.`AlbumArtistName`, tracks.`ArtistName`) 
+FROM `Tracks` tracks 
+WHERE tracks.`ID` = :trackId
+)"_s;
+            albumArtistResult = prepareQuery(d->mSelectTrackEffectiveAlbumArtistQuery, selectTrackEffectiveAlbumArtistText) && albumArtistResult;
+
+            const auto countAlbumArtistTracksText = uR"(
+SELECT COUNT(tracks.`ID`) 
+FROM `Tracks` tracks 
+WHERE tracks.`AlbumArtistName` = :name OR 
+(tracks.`AlbumArtistName` IS NULL AND tracks.`ArtistName` = :name)
+)"_s;
+            albumArtistResult = prepareQuery(d->mCountAlbumArtistTracksQuery, countAlbumArtistTracksText) && albumArtistResult;
+
+            if (!albumArtistResult) {
+                qCCritical(orgKdeElisaDatabase) << "DatabaseInterface::initDataQueries" << d->mSelectArtistIsAlbumArtistQuery.lastQuery();
+                qCCritical(orgKdeElisaDatabase) << "DatabaseInterface::initDataQueries" << d->mSelectArtistIsAlbumArtistQuery.lastError();
+
+                Q_EMIT databaseError();
+            }
+        }
     }
 
     {
@@ -4333,10 +4665,13 @@ MIN(`Priority`)
 FROM 
 `Tracks` tracks2 
 WHERE 
+tracksCount.`AlbumTitle` IS tracks2.`AlbumTitle` AND
+tracksCount.`TrackNumber` IS tracks2.`TrackNumber` AND
+tracksCount.`DiscNumber` IS tracks2.`DiscNumber` AND
 tracksCount.`Title` = tracks2.`Title` AND 
-(tracksCount.`ArtistName` IS NULL OR tracksCount.`ArtistName` = tracks2.`ArtistName`) AND 
-(tracksCount.`AlbumArtistName` IS NULL OR tracksCount.`AlbumArtistName` = tracks2.`AlbumArtistName`) AND 
-(tracksCount.`AlbumPath` IS NULL OR tracksCount.`AlbumPath` = tracks2.`AlbumPath`) 
+tracksCount.`ArtistName` IS tracks2.`ArtistName` AND
+tracksCount.`AlbumArtistName` IS tracks2.`AlbumArtistName` AND
+tracksCount.`AlbumPath` IS tracks2.`AlbumPath`
 ) 
 ) as TracksCount 
 FROM `Artists` artists  LEFT JOIN 
@@ -4364,6 +4699,23 @@ ORDER BY artists.`Name` COLLATE NOCASE
             qCCritical(orgKdeElisaDatabase) << "DatabaseInterface::initDataQueries" << d->mSelectAllArtistsWithGenreFilterQuery.lastError();
 
             Q_EMIT databaseError();
+        }
+
+        {
+            const auto albumArtistText = albumArtistQueryVariant(selectAllArtistsWithGenreFilterText, {
+                {u"(tracksCount.`ArtistName` IS NULL OR tracksCount.`ArtistName` = artists.`Name`)"_s, u"(tracksCount.`AlbumArtistName` = artists.`Name` OR (tracksCount.`AlbumArtistName` IS NULL AND tracksCount.`ArtistName` = artists.`Name`))"_s},
+                {u"(tracks.`ArtistName` = artists.`Name` OR tracks.`AlbumArtistName` = artists.`Name`)"_s, u"(tracks.`AlbumArtistName` = artists.`Name` OR (tracks.`AlbumArtistName` IS NULL AND tracks.`ArtistName` = artists.`Name`))"_s},
+                {u"(tracks2.`ArtistName` = artists.`Name` OR tracks2.`AlbumArtistName` = artists.`Name`)"_s, u"(tracks2.`AlbumArtistName` = artists.`Name` OR (tracks2.`AlbumArtistName` IS NULL AND tracks2.`ArtistName` = artists.`Name`))"_s}
+            });
+
+            auto albumArtistResult = prepareQuery(d->mSelectAllAlbumArtistsWithGenreFilterQuery, albumArtistText);
+
+            if (!albumArtistResult) {
+                qCCritical(orgKdeElisaDatabase) << "DatabaseInterface::initDataQueries" << d->mSelectAllAlbumArtistsWithGenreFilterQuery.lastQuery();
+                qCCritical(orgKdeElisaDatabase) << "DatabaseInterface::initDataQueries" << d->mSelectAllAlbumArtistsWithGenreFilterQuery.lastError();
+
+                Q_EMIT databaseError();
+            }
         }
     }
 
@@ -4530,15 +4882,16 @@ tracksCover.`AlbumPath` = album.`AlbumPath`
 ) as EmbeddedCover 
 FROM 
 `TracksData` tracksMapping 
-LEFT JOIN 
+JOIN
 `Tracks` tracks 
 ON 
 tracksMapping.`FileName` = tracks.`FileName` 
 LEFT JOIN 
-`Albums` album 
+AlbumMatches album 
 ON 
 tracks.`AlbumTitle` = album.`Title` AND 
-(tracks.`AlbumArtistName` = album.`ArtistName` OR tracks.`AlbumArtistName` IS NULL ) AND 
+(tracks.`AlbumArtistName` IS album.`ArtistName` OR (tracks.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracks.`ArtistName` = album.`ArtistName`)))) AND 
 tracks.`AlbumPath` = album.`AlbumPath` 
 LEFT JOIN `Genre` trackGenre ON trackGenre.`Name` = tracks.`Genre` 
 LEFT JOIN `Composer` trackComposer ON trackComposer.`Name` = tracks.`Composer` 
@@ -4551,11 +4904,13 @@ tracks.`Priority` = (
      FROM 
      `Tracks` tracks2 
      WHERE 
+     tracks.`TrackNumber` IS tracks2.`TrackNumber` AND
+     tracks.`DiscNumber` IS tracks2.`DiscNumber` AND
      tracks.`Title` = tracks2.`Title` AND 
-     (tracks.`ArtistName` IS NULL OR tracks.`ArtistName` = tracks2.`ArtistName`) AND 
-     (tracks.`AlbumTitle` IS NULL OR tracks.`AlbumTitle` = tracks2.`AlbumTitle`) AND 
-     (tracks.`AlbumArtistName` IS NULL OR tracks.`AlbumArtistName` = tracks2.`AlbumArtistName`) AND 
-     (tracks.`AlbumPath` IS NULL OR tracks.`AlbumPath` = tracks2.`AlbumPath`)
+     tracks.`ArtistName` IS tracks2.`ArtistName` AND
+     tracks.`AlbumTitle` IS tracks2.`AlbumTitle` AND
+     tracks.`AlbumArtistName` IS tracks2.`AlbumArtistName` AND
+     tracks.`AlbumPath` IS tracks2.`AlbumPath`
 )
 
 )"_s;
@@ -4693,10 +5048,11 @@ FROM
 `Tracks` tracks, 
 `TracksData` tracksMapping 
 LEFT JOIN 
-`Albums` album 
+AlbumMatches album 
 ON 
 tracks.`AlbumTitle` = album.`Title` AND 
-(tracks.`AlbumArtistName` = album.`ArtistName` OR tracks.`AlbumArtistName` IS NULL ) AND 
+(tracks.`AlbumArtistName` IS album.`ArtistName` OR (tracks.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracks.`ArtistName` = album.`ArtistName`)))) AND 
 tracks.`AlbumPath` = album.`AlbumPath` 
 LEFT JOIN `Genre` trackGenre ON trackGenre.`Name` = tracks.`Genre` 
 LEFT JOIN `Composer` trackComposer ON trackComposer.`Name` = tracks.`Composer` 
@@ -4710,11 +5066,13 @@ tracks.`Priority` = (
      FROM 
      `Tracks` tracks2 
      WHERE 
+     tracks.`TrackNumber` IS tracks2.`TrackNumber` AND
+     tracks.`DiscNumber` IS tracks2.`DiscNumber` AND
      tracks.`Title` = tracks2.`Title` AND 
-     (tracks.`ArtistName` IS NULL OR tracks.`ArtistName` = tracks2.`ArtistName`) AND 
-     (tracks.`AlbumTitle` IS NULL OR tracks.`AlbumTitle` = tracks2.`AlbumTitle`) AND 
-     (tracks.`AlbumArtistName` IS NULL OR tracks.`AlbumArtistName` = tracks2.`AlbumArtistName`) AND 
-     (tracks.`AlbumPath` IS NULL OR tracks.`AlbumPath` = tracks2.`AlbumPath`)
+     tracks.`ArtistName` IS tracks2.`ArtistName` AND
+     tracks.`AlbumTitle` IS tracks2.`AlbumTitle` AND
+     tracks.`AlbumArtistName` IS tracks2.`AlbumArtistName` AND
+     tracks.`AlbumPath` IS tracks2.`AlbumPath`
 )
 ORDER BY tracksMapping.`LastPlayDate` DESC 
 LIMIT :maximumResults
@@ -4826,10 +5184,152 @@ FROM
 `Tracks` tracks, 
 `TracksData` tracksMapping 
 LEFT JOIN 
-`Albums` album 
+AlbumMatches album 
 ON 
 tracks.`AlbumTitle` = album.`Title` AND 
-(tracks.`AlbumArtistName` = album.`ArtistName` OR tracks.`AlbumArtistName` IS NULL ) AND 
+(tracks.`AlbumArtistName` IS album.`ArtistName` OR (tracks.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracks.`ArtistName` = album.`ArtistName`)))) AND 
+tracks.`AlbumPath` = album.`AlbumPath` 
+LEFT JOIN `Genre` trackGenre ON trackGenre.`Name` = tracks.`Genre` 
+LEFT JOIN `Composer` trackComposer ON trackComposer.`Name` = tracks.`Composer` 
+LEFT JOIN `Lyricist` trackLyricist ON trackLyricist.`Name` = tracks.`Lyricist` 
+WHERE 
+tracksMapping.`FileName` = tracks.`FileName` AND 
+tracksMapping.`FileName` IN (
+     SELECT newestFiles.`FileName` 
+     FROM `TracksData` newestFiles 
+     ORDER BY newestFiles.`ImportDate` DESC 
+     LIMIT :maximumResults
+) AND 
+tracks.`Priority` = (
+     SELECT 
+     MIN(`Priority`) 
+     FROM 
+     `Tracks` tracks2 
+     WHERE 
+     tracks.`TrackNumber` IS tracks2.`TrackNumber` AND
+     tracks.`DiscNumber` IS tracks2.`DiscNumber` AND
+     tracks.`Title` = tracks2.`Title` AND 
+     tracks.`ArtistName` IS tracks2.`ArtistName` AND
+     tracks.`AlbumTitle` IS tracks2.`AlbumTitle` AND
+     tracks.`AlbumArtistName` IS tracks2.`AlbumArtistName` AND
+     tracks.`AlbumPath` IS tracks2.`AlbumPath`
+)
+ORDER BY tracksMapping.`ImportDate` DESC 
+LIMIT :maximumResults
+)"_s;
+
+        auto result = prepareQuery(d->mSelectAllRecentlyAddedTracksQuery, selectAllTracksText);
+
+        if (!result) {
+            qCCritical(orgKdeElisaDatabase) << "DatabaseInterface::initDataQueries" << d->mSelectAllRecentlyAddedTracksQuery.lastQuery();
+            qCCritical(orgKdeElisaDatabase) << "DatabaseInterface::initDataQueries" << d->mSelectAllRecentlyAddedTracksQuery.lastError();
+
+            Q_EMIT databaseError();
+        }
+    }
+
+    {
+        auto selectAllTracksText =
+            uR"(
+SELECT 
+tracks.`ID`, 
+tracks.`Title`, 
+album.`ID`, 
+tracks.`ArtistName`, 
+( 
+SELECT 
+COUNT(DISTINCT tracksFromAlbum1.`ArtistName`) 
+FROM 
+`Tracks` tracksFromAlbum1 
+WHERE 
+tracksFromAlbum1.`AlbumTitle` = album.`Title` AND 
+(tracksFromAlbum1.`AlbumArtistName` = album.`ArtistName` OR 
+(tracksFromAlbum1.`AlbumArtistName` IS NULL AND 
+album.`ArtistName` IS NULL 
+) 
+) AND 
+tracksFromAlbum1.`AlbumPath` = album.`AlbumPath` 
+) AS ArtistsCount, 
+( 
+SELECT 
+GROUP_CONCAT(tracksFromAlbum2.`ArtistName`) 
+FROM 
+`Tracks` tracksFromAlbum2 
+WHERE 
+tracksFromAlbum2.`AlbumTitle` = album.`Title` AND 
+(tracksFromAlbum2.`AlbumArtistName` = album.`ArtistName` OR 
+(tracksFromAlbum2.`AlbumArtistName` IS NULL AND 
+album.`ArtistName` IS NULL 
+) 
+) AND 
+tracksFromAlbum2.`AlbumPath` = album.`AlbumPath` 
+) AS AllArtists, 
+tracks.`AlbumArtistName`, 
+tracksMapping.`FileName`, 
+tracksMapping.`FileModifiedTime`, 
+tracks.`TrackNumber`, 
+tracks.`DiscNumber`, 
+tracks.`Duration`, 
+tracks.`AlbumTitle`, 
+tracks.`Rating`, 
+album.`CoverFileName`, 
+(
+SELECT 
+COUNT(DISTINCT tracks2.DiscNumber) <= 1 
+FROM 
+`Tracks` tracks2 
+WHERE 
+tracks2.`AlbumTitle` = album.`Title` AND 
+(tracks2.`AlbumArtistName` = album.`ArtistName` OR 
+(tracks2.`AlbumArtistName` IS NULL AND 
+album.`ArtistName` IS NULL
+)
+) AND 
+tracks2.`AlbumPath` = album.`AlbumPath` 
+) as `IsSingleDiscAlbum`, 
+trackGenre.`Name`, 
+trackComposer.`Name`, 
+trackLyricist.`Name`, 
+tracks.`Comment`, 
+tracks.`Year`, 
+tracks.`Channels`, 
+tracks.`BitRate`, 
+tracks.`SampleRate`, 
+tracks.`HasEmbeddedCover`, 
+tracksMapping.`ImportDate`, 
+tracksMapping.`FirstPlayDate`, 
+tracksMapping.`LastPlayDate`, 
+tracksMapping.`PlayCounter`, 
+( 
+SELECT tracksCover.`FileName` 
+FROM 
+`Tracks` tracksCover 
+WHERE 
+tracksCover.`HasEmbeddedCover` = 1 AND 
+( 
+(tracksCover.`AlbumTitle` IS NULL AND 
+tracksCover.`FileName` = tracks.`FileName` ) OR 
+( 
+tracksCover.`AlbumTitle` = album.`Title` AND 
+(tracksCover.`AlbumArtistName` = album.`ArtistName` OR 
+(tracksCover.`AlbumArtistName` IS NULL AND 
+album.`ArtistName` IS NULL 
+) 
+) AND 
+tracksCover.`AlbumPath` = album.`AlbumPath` 
+) 
+) 
+) as EmbeddedCover 
+FROM 
+`Tracks` tracks, 
+`TracksData` tracksMapping 
+LEFT JOIN 
+AlbumMatches album 
+ON 
+tracks.`AlbumTitle` = album.`Title` AND 
+(tracks.`AlbumArtistName` IS album.`ArtistName` OR (tracks.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracks.`ArtistName` = album.`ArtistName`)))) AND 
 tracks.`AlbumPath` = album.`AlbumPath` 
 LEFT JOIN `Genre` trackGenre ON trackGenre.`Name` = tracks.`Genre` 
 LEFT JOIN `Composer` trackComposer ON trackComposer.`Name` = tracks.`Composer` 
@@ -4843,11 +5343,13 @@ tracks.`Priority` = (
      FROM 
      `Tracks` tracks2 
      WHERE 
+     tracks.`TrackNumber` IS tracks2.`TrackNumber` AND
+     tracks.`DiscNumber` IS tracks2.`DiscNumber` AND
      tracks.`Title` = tracks2.`Title` AND 
-     (tracks.`ArtistName` IS NULL OR tracks.`ArtistName` = tracks2.`ArtistName`) AND 
-     (tracks.`AlbumTitle` IS NULL OR tracks.`AlbumTitle` = tracks2.`AlbumTitle`) AND 
-     (tracks.`AlbumArtistName` IS NULL OR tracks.`AlbumArtistName` = tracks2.`AlbumArtistName`) AND 
-     (tracks.`AlbumPath` IS NULL OR tracks.`AlbumPath` = tracks2.`AlbumPath`)
+     tracks.`ArtistName` IS tracks2.`ArtistName` AND
+     tracks.`AlbumTitle` IS tracks2.`AlbumTitle` AND
+     tracks.`AlbumArtistName` IS tracks2.`AlbumArtistName` AND
+     tracks.`AlbumPath` IS tracks2.`AlbumPath`
 )
 ORDER BY tracksMapping.`PlayCounter` DESC 
 LIMIT :maximumResults
@@ -4999,10 +5501,11 @@ tracks.`Rating`
 FROM 
 `Tracks` tracks 
 LEFT JOIN 
-`Albums` album 
+AlbumMatches album 
 ON 
 tracks.`AlbumTitle` = album.`Title` AND 
-(tracks.`AlbumArtistName` = album.`ArtistName` OR tracks.`AlbumArtistName` IS NULL ) AND 
+(tracks.`AlbumArtistName` IS album.`ArtistName` OR (tracks.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracks.`ArtistName` = album.`ArtistName`)))) AND 
 tracks.`AlbumPath` = album.`AlbumPath` 
 
 )"_s;
@@ -5180,11 +5683,8 @@ FROM
 `Tracks` tracksFromAlbum1 
 WHERE 
 tracksFromAlbum1.`AlbumTitle` = album.`Title` AND 
-(tracksFromAlbum1.`AlbumArtistName` = album.`ArtistName` OR 
-(tracksFromAlbum1.`AlbumArtistName` IS NULL AND 
-album.`ArtistName` IS NULL 
-) 
-) AND 
+(tracksFromAlbum1.`AlbumArtistName` IS album.`ArtistName` OR (tracksFromAlbum1.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracksFromAlbum1.`ArtistName` = album.`ArtistName`)))) AND
 tracksFromAlbum1.`AlbumPath` = album.`AlbumPath` 
 ) AS ArtistsCount, 
 ( 
@@ -5194,11 +5694,8 @@ FROM
 `Tracks` tracksFromAlbum2 
 WHERE 
 tracksFromAlbum2.`AlbumTitle` = album.`Title` AND 
-(tracksFromAlbum2.`AlbumArtistName` = album.`ArtistName` OR 
-(tracksFromAlbum2.`AlbumArtistName` IS NULL AND 
-album.`ArtistName` IS NULL 
-) 
-) AND 
+(tracksFromAlbum2.`AlbumArtistName` IS album.`ArtistName` OR (tracksFromAlbum2.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracksFromAlbum2.`ArtistName` = album.`ArtistName`)))) AND
 tracksFromAlbum2.`AlbumPath` = album.`AlbumPath` 
 ) AS AllArtists, 
 tracks.`AlbumArtistName`, 
@@ -5217,11 +5714,8 @@ FROM
 `Tracks` tracks2 
 WHERE 
 tracks2.`AlbumTitle` = album.`Title` AND 
-(tracks2.`AlbumArtistName` = album.`ArtistName` OR 
-(tracks2.`AlbumArtistName` IS NULL AND 
-album.`ArtistName` IS NULL
-)
-) AND 
+(tracks2.`AlbumArtistName` IS album.`ArtistName` OR (tracks2.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracks2.`ArtistName` = album.`ArtistName`)))) AND
 tracks2.`AlbumPath` = album.`AlbumPath` 
 ) as `IsSingleDiscAlbum`, 
 trackGenre.`Name`, 
@@ -5248,11 +5742,8 @@ tracksCover.`HasEmbeddedCover` = 1 AND
 tracksCover.`FileName` = tracks.`FileName` ) OR 
 ( 
 tracksCover.`AlbumTitle` = album.`Title` AND 
-(tracksCover.`AlbumArtistName` = album.`ArtistName` OR 
-(tracksCover.`AlbumArtistName` IS NULL AND 
-album.`ArtistName` IS NULL 
-) 
-) AND 
+(tracksCover.`AlbumArtistName` IS album.`ArtistName` OR (tracksCover.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracksCover.`ArtistName` = album.`ArtistName`)))) AND
 tracksCover.`AlbumPath` = album.`AlbumPath` 
 ) 
 ) 
@@ -5261,11 +5752,12 @@ FROM
 `Tracks` tracks, 
 `TracksData` tracksMapping 
 LEFT JOIN 
-`Albums` album 
+AlbumMatches album 
 ON 
 album.`ID` = :albumId AND 
 tracks.`AlbumTitle` = album.`Title` AND 
-(tracks.`AlbumArtistName` = album.`ArtistName` OR tracks.`AlbumArtistName` IS NULL ) AND 
+(tracks.`AlbumArtistName` IS album.`ArtistName` OR (tracks.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracks.`ArtistName` = album.`ArtistName`)))) AND 
 tracks.`AlbumPath` = album.`AlbumPath` 
 LEFT JOIN `Composer` trackComposer ON trackComposer.`Name` = tracks.`Composer` 
 LEFT JOIN `Lyricist` trackLyricist ON trackLyricist.`Name` = tracks.`Lyricist` 
@@ -5279,14 +5771,18 @@ tracks.`Priority` = (
      FROM 
      `Tracks` tracks2 
      WHERE 
+     tracks.`TrackNumber` IS tracks2.`TrackNumber` AND
+     tracks.`DiscNumber` IS tracks2.`DiscNumber` AND
      tracks.`Title` = tracks2.`Title` AND 
-     (tracks.`ArtistName` IS NULL OR tracks.`ArtistName` = tracks2.`ArtistName`) AND 
-     (tracks.`AlbumTitle` IS NULL OR tracks.`AlbumTitle` = tracks2.`AlbumTitle`) AND 
-     (tracks.`AlbumArtistName` IS NULL OR tracks.`AlbumArtistName` = tracks2.`AlbumArtistName`) AND 
-     (tracks.`AlbumPath` IS NULL OR tracks.`AlbumPath` = tracks2.`AlbumPath`)
+     tracks.`ArtistName` IS tracks2.`ArtistName` AND
+     tracks.`AlbumTitle` IS tracks2.`AlbumTitle` AND
+     tracks.`AlbumArtistName` IS tracks2.`AlbumArtistName` AND
+     tracks.`AlbumPath` IS tracks2.`AlbumPath`
 )
-ORDER BY tracks.`DiscNumber` ASC, 
-tracks.`TrackNumber` ASC
+ORDER BY (CASE WHEN IFNULL(tracks.`DiscNumber`, 0) < 1 THEN 1 ELSE tracks.`DiscNumber` END) ASC, 
+tracks.`TrackNumber` ASC,
+tracks.`Title` ASC,
+tracks.`FileName` ASC
 )"_s;
 
         auto result = prepareQuery(d->mSelectTrackQuery, selectTrackQueryText);
@@ -5308,11 +5804,12 @@ FROM
 `Tracks` tracks, 
 `TracksData` tracksMapping 
 LEFT JOIN 
-`Albums` album 
+AlbumMatches album 
 ON 
 album.`ID` = :albumId AND 
 tracks.`AlbumTitle` = album.`Title` AND 
-(tracks.`AlbumArtistName` = album.`ArtistName` OR tracks.`AlbumArtistName` IS NULL ) AND 
+(tracks.`AlbumArtistName` IS album.`ArtistName` OR (tracks.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracks.`ArtistName` = album.`ArtistName`)))) AND 
 tracks.`AlbumPath` = album.`AlbumPath` 
 WHERE 
 tracksMapping.`FileName` = tracks.`FileName` AND 
@@ -5323,14 +5820,18 @@ tracks.`Priority` = (
      FROM 
      `Tracks` tracks2 
      WHERE 
+     tracks.`TrackNumber` IS tracks2.`TrackNumber` AND
+     tracks.`DiscNumber` IS tracks2.`DiscNumber` AND
      tracks.`Title` = tracks2.`Title` AND 
-     (tracks.`ArtistName` IS NULL OR tracks.`ArtistName` = tracks2.`ArtistName`) AND 
-     (tracks.`AlbumTitle` IS NULL OR tracks.`AlbumTitle` = tracks2.`AlbumTitle`) AND 
-     (tracks.`AlbumArtistName` IS NULL OR tracks.`AlbumArtistName` = tracks2.`AlbumArtistName`) AND 
-     (tracks.`AlbumPath` IS NULL OR tracks.`AlbumPath` = tracks2.`AlbumPath`)
+     tracks.`ArtistName` IS tracks2.`ArtistName` AND
+     tracks.`AlbumTitle` IS tracks2.`AlbumTitle` AND
+     tracks.`AlbumArtistName` IS tracks2.`AlbumArtistName` AND
+     tracks.`AlbumPath` IS tracks2.`AlbumPath`
 )
-ORDER BY tracks.`DiscNumber` ASC, 
-tracks.`TrackNumber` ASC
+ORDER BY (CASE WHEN IFNULL(tracks.`DiscNumber`, 0) < 1 THEN 1 ELSE tracks.`DiscNumber` END) ASC, 
+tracks.`TrackNumber` ASC,
+tracks.`Title` ASC,
+tracks.`FileName` ASC
 )"_s;
 
         auto result = prepareQuery(d->mSelectTrackIdQuery, selectTrackQueryText);
@@ -5439,10 +5940,11 @@ FROM
 `Tracks` tracks, 
 `TracksData` tracksMapping 
 LEFT JOIN 
-`Albums` album 
+AlbumMatches album 
 ON 
 tracks.`AlbumTitle` = album.`Title` AND 
-(tracks.`AlbumArtistName` = album.`ArtistName` OR tracks.`AlbumArtistName` IS NULL ) AND 
+(tracks.`AlbumArtistName` IS album.`ArtistName` OR (tracks.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracks.`ArtistName` = album.`ArtistName`)))) AND 
 tracks.`AlbumPath` = album.`AlbumPath` 
 LEFT JOIN `Composer` trackComposer ON trackComposer.`Name` = tracks.`Composer` 
 LEFT JOIN `Lyricist` trackLyricist ON trackLyricist.`Name` = tracks.`Lyricist` 
@@ -5559,10 +6061,11 @@ FROM
 `Tracks` tracks, 
 `TracksData` tracksMapping 
 LEFT JOIN 
-`Albums` album 
+AlbumMatches album 
 ON 
 tracks.`AlbumTitle` = album.`Title` AND 
-(tracks.`AlbumArtistName` = album.`ArtistName` OR tracks.`AlbumArtistName` IS NULL ) AND 
+(tracks.`AlbumArtistName` IS album.`ArtistName` OR (tracks.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracks.`ArtistName` = album.`ArtistName`)))) AND 
 tracks.`AlbumPath` = album.`AlbumPath` 
 LEFT JOIN `Composer` trackComposer ON trackComposer.`Name` = tracks.`Composer` 
 LEFT JOIN `Lyricist` trackLyricist ON trackLyricist.`Name` = tracks.`Lyricist` 
@@ -5637,10 +6140,11 @@ SELECT DISTINCT trackGenre.`Name`
 FROM 
 `Tracks` tracks 
 LEFT JOIN 
-`Albums` album 
+AlbumMatches album 
 ON 
 tracks.`AlbumTitle` = album.`Title` AND 
-(tracks.`AlbumArtistName` = album.`ArtistName` OR tracks.`AlbumArtistName` IS NULL ) AND 
+(tracks.`AlbumArtistName` IS album.`ArtistName` OR (tracks.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracks.`ArtistName` = album.`ArtistName`)))) AND 
 tracks.`AlbumPath` = album.`AlbumPath` 
 LEFT JOIN `Genre` trackGenre ON trackGenre.`Name` = tracks.`Genre` 
 WHERE 
@@ -5664,10 +6168,11 @@ SELECT DISTINCT trackGenre.`Name`
 FROM 
 `Tracks` tracks 
 LEFT JOIN 
-`Albums` album 
+AlbumMatches album 
 ON 
 tracks.`AlbumTitle` = album.`Title` AND 
-(tracks.`AlbumArtistName` = album.`ArtistName` OR tracks.`AlbumArtistName` IS NULL ) AND 
+(tracks.`AlbumArtistName` IS album.`ArtistName` OR (tracks.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracks.`ArtistName` = album.`ArtistName`)))) AND 
 tracks.`AlbumPath` = album.`AlbumPath` 
 LEFT JOIN `Genre` trackGenre ON trackGenre.`Name` = tracks.`Genre` 
 WHERE 
@@ -5690,11 +6195,12 @@ album.`ID` = :albumId
 SELECT distinct count(album.`ID`) 
 FROM 
 `Tracks` tracks, 
-`Albums` album 
+AlbumMatches album 
 LEFT JOIN `Composer` albumComposer ON albumComposer.`Name` = tracks.`Composer` 
 WHERE 
 (tracks.`AlbumTitle` = album.`Title` OR tracks.`AlbumTitle` IS NULL ) AND 
-(tracks.`AlbumArtistName` = album.`ArtistName` OR tracks.`AlbumArtistName` IS NULL ) AND 
+(tracks.`AlbumArtistName` IS album.`ArtistName` OR (tracks.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracks.`ArtistName` = album.`ArtistName`)))) AND 
 (tracks.`AlbumPath` = album.`AlbumPath` OR tracks.`AlbumPath` IS NULL ) AND 
 albumComposer.`Name` = :artistName
 )"_s;
@@ -5715,11 +6221,12 @@ albumComposer.`Name` = :artistName
 SELECT distinct count(album.`ID`) 
 FROM 
 `Tracks` tracks, 
-`Albums` album 
+AlbumMatches album 
 LEFT JOIN `Lyricist` albumLyricist ON albumLyricist.`Name` = tracks.`Lyricist` 
 WHERE 
 (tracks.`AlbumTitle` = album.`Title` OR tracks.`AlbumTitle` IS NULL ) AND 
-(tracks.`AlbumArtistName` = album.`ArtistName` OR tracks.`AlbumArtistName` IS NULL ) AND 
+(tracks.`AlbumArtistName` IS album.`ArtistName` OR (tracks.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracks.`ArtistName` = album.`ArtistName`)))) AND 
 (tracks.`AlbumPath` = album.`AlbumPath` OR tracks.`AlbumPath` IS NULL ) AND 
 albumLyricist.`Name` = :artistName
 )"_s;
@@ -6019,10 +6526,11 @@ FROM
 `Tracks` tracks, 
 `TracksData` tracksMapping 
 LEFT JOIN 
-`Albums` album 
+AlbumMatches album 
 ON 
 tracks.`AlbumTitle` = album.`Title` AND 
-(tracks.`AlbumArtistName` = album.`ArtistName` OR tracks.`AlbumArtistName` IS NULL ) AND 
+(tracks.`AlbumArtistName` IS album.`ArtistName` OR (tracks.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracks.`ArtistName` = album.`ArtistName`)))) AND 
 tracks.`AlbumPath` = album.`AlbumPath` 
 LEFT JOIN `Composer` trackComposer ON trackComposer.`Name` = tracks.`Composer` 
 LEFT JOIN `Lyricist` trackLyricist ON trackLyricist.`Name` = tracks.`Lyricist` 
@@ -6141,13 +6649,25 @@ trackData.`FileName` = track.`FileName`
     }
 
     {
+        // Let the normal scanner revisit legacy numbered folders whose files
+        // have not changed since the upgrade. Only the restored snapshot gets
+        // a stale timestamp. Keep history and the stored modification time intact.
         auto selectAllTrackFilesFromSourceQueryText =
             uR"(
-SELECT 
-tracksMapping.`FileName`, 
-tracksMapping.`FileModifiedTime` 
-FROM 
-`TracksData` tracksMapping
+SELECT
+tracksMapping.FileName,
+CASE WHEN tracksMapping.FileName IN (
+    SELECT t.FileName FROM Tracks t
+    WHERE t.AlbumPath GLOB '/*/[Cc][Dd][1-9]*/'
+      AND t.DiscNumber > 0 AND t.TrackNumber > 0
+      AND length(trim(t.AlbumTitle)) > 0
+      AND length(coalesce(nullif(trim(t.AlbumArtistName), ''), trim(t.ArtistName))) > 0
+      AND length(t.AlbumPath) > length('/CD' || t.DiscNumber || '/')
+      AND lower(t.AlbumPath) LIKE '%/cd' || t.DiscNumber || '/'
+) THEN '1970-01-01T00:00:00.000'
+ELSE tracksMapping.FileModifiedTime END
+FROM TracksData tracksMapping
+WHERE EXISTS (SELECT 1 FROM Tracks t WHERE t.FileName = tracksMapping.FileName)
 )"_s;
 
         auto result = prepareQuery(d->mSelectAllTrackFilesQuery, selectAllTrackFilesFromSourceQueryText);
@@ -6197,13 +6717,14 @@ SELECT
 tracks.`ID`,  tracksMapping.`FileName` 
 FROM 
 `Tracks` tracks, 
-`Albums` album, 
+AlbumMatches album, 
 `TracksData` tracksMapping 
 WHERE 
 tracks.`Title` = :title AND 
 album.`ID` = :album AND 
 (tracks.`AlbumTitle` = album.`Title` OR tracks.`AlbumTitle` IS NULL ) AND 
-(tracks.`AlbumArtistName` = album.`ArtistName` OR tracks.`AlbumArtistName` IS NULL ) AND 
+(tracks.`AlbumArtistName` IS album.`ArtistName` OR (tracks.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracks.`ArtistName` = album.`ArtistName`)))) AND 
 (tracks.`AlbumPath` = album.`AlbumPath` OR tracks.`AlbumPath` IS NULL ) AND 
 tracks.`ArtistName` = :artist AND 
 tracksMapping.`FileName` = tracks.`FileName` AND 
@@ -6213,11 +6734,13 @@ tracks.`Priority` = (
      FROM 
      `Tracks` tracks2 
      WHERE 
+     tracks.`TrackNumber` IS tracks2.`TrackNumber` AND
+     tracks.`DiscNumber` IS tracks2.`DiscNumber` AND
      tracks.`Title` = tracks2.`Title` AND 
-     (tracks.`ArtistName` IS NULL OR tracks.`ArtistName` = tracks2.`ArtistName`) AND 
-     (tracks.`AlbumTitle` IS NULL OR tracks.`AlbumTitle` = tracks2.`AlbumTitle`) AND 
-     (tracks.`AlbumArtistName` IS NULL OR tracks.`AlbumArtistName` = tracks2.`AlbumArtistName`) AND 
-     (tracks.`AlbumPath` IS NULL OR tracks.`AlbumPath` = tracks2.`AlbumPath`)
+     tracks.`ArtistName` IS tracks2.`ArtistName` AND
+     tracks.`AlbumTitle` IS tracks2.`AlbumTitle` AND
+     tracks.`AlbumArtistName` IS tracks2.`AlbumArtistName` AND
+     tracks.`AlbumPath` IS tracks2.`AlbumPath`
 )
 
 )"_s;
@@ -6679,6 +7202,21 @@ LIMIT 4
 
             Q_EMIT databaseError();
         }
+
+        {
+            const auto albumArtistText = albumArtistQueryVariant(selectUpToFourLatestCoversFromArtistNameQueryText, {
+                {u"(track.`ArtistName` = :artistName OR \ntrack.`AlbumArtistName` = :artistName)"_s, u"(track.`AlbumArtistName` = :artistName OR \n(track.`AlbumArtistName` IS NULL AND track.`ArtistName` = :artistName))"_s}
+            });
+
+            auto albumArtistResult = prepareQuery(d->mSelectUpToFourLatestCoversFromAlbumArtistNameQuery, albumArtistText);
+
+            if (!albumArtistResult) {
+                qCCritical(orgKdeElisaDatabase) << "DatabaseInterface::initDataQueries" << d->mSelectUpToFourLatestCoversFromAlbumArtistNameQuery.lastQuery();
+                qCCritical(orgKdeElisaDatabase) << "DatabaseInterface::initDataQueries" << d->mSelectUpToFourLatestCoversFromAlbumArtistNameQuery.lastError();
+
+                Q_EMIT databaseError();
+            }
+        }
     }
 
     {
@@ -6696,11 +7234,8 @@ FROM
 `Tracks` tracksFromAlbum1 
 WHERE 
 tracksFromAlbum1.`AlbumTitle` = album.`Title` AND 
-(tracksFromAlbum1.`AlbumArtistName` = album.`ArtistName` OR 
-(tracksFromAlbum1.`AlbumArtistName` IS NULL AND 
-album.`ArtistName` IS NULL 
-) 
-) AND 
+(tracksFromAlbum1.`AlbumArtistName` IS album.`ArtistName` OR (tracksFromAlbum1.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracksFromAlbum1.`ArtistName` = album.`ArtistName`)))) AND
 tracksFromAlbum1.`AlbumPath` = album.`AlbumPath` 
 ) AS ArtistsCount, 
 ( 
@@ -6710,11 +7245,8 @@ FROM
 `Tracks` tracksFromAlbum2 
 WHERE 
 tracksFromAlbum2.`AlbumTitle` = album.`Title` AND 
-(tracksFromAlbum2.`AlbumArtistName` = album.`ArtistName` OR 
-(tracksFromAlbum2.`AlbumArtistName` IS NULL AND 
-album.`ArtistName` IS NULL 
-) 
-) AND 
+(tracksFromAlbum2.`AlbumArtistName` IS album.`ArtistName` OR (tracksFromAlbum2.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracksFromAlbum2.`ArtistName` = album.`ArtistName`)))) AND
 tracksFromAlbum2.`AlbumPath` = album.`AlbumPath` 
 ) AS AllArtists, 
 tracks.`AlbumArtistName`, 
@@ -6733,11 +7265,8 @@ FROM
 `Tracks` tracks2 
 WHERE 
 tracks2.`AlbumTitle` = album.`Title` AND 
-(tracks2.`AlbumArtistName` = album.`ArtistName` OR 
-(tracks2.`AlbumArtistName` IS NULL AND 
-album.`ArtistName` IS NULL
-)
-) AND 
+(tracks2.`AlbumArtistName` IS album.`ArtistName` OR (tracks2.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracks2.`ArtistName` = album.`ArtistName`)))) AND
 tracks2.`AlbumPath` = album.`AlbumPath` 
 ) as `IsSingleDiscAlbum`, 
 trackGenre.`Name`, 
@@ -6764,11 +7293,8 @@ tracksCover.`HasEmbeddedCover` = 1 AND
 tracksCover.`FileName` = tracks.`FileName` ) OR 
 ( 
 tracksCover.`AlbumTitle` = album.`Title` AND 
-(tracksCover.`AlbumArtistName` = album.`ArtistName` OR 
-(tracksCover.`AlbumArtistName` IS NULL AND 
-album.`ArtistName` IS NULL 
-) 
-) AND 
+(tracksCover.`AlbumArtistName` IS album.`ArtistName` OR (tracksCover.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracksCover.`ArtistName` = album.`ArtistName`)))) AND
 tracksCover.`AlbumPath` = album.`AlbumPath` 
 ) 
 ) 
@@ -6777,10 +7303,11 @@ FROM
 `Tracks` tracks, 
 `TracksData` tracksMapping 
 LEFT JOIN 
-`Albums` album 
+AlbumMatches album 
 ON 
 tracks.`AlbumTitle` = album.`Title` AND 
-(tracks.`AlbumArtistName` = album.`ArtistName` OR tracks.`AlbumArtistName` IS NULL ) AND 
+(tracks.`AlbumArtistName` IS album.`ArtistName` OR (tracks.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracks.`ArtistName` = album.`ArtistName`)))) AND 
 tracks.`AlbumPath` = album.`AlbumPath` 
 LEFT JOIN `Composer` trackComposer ON trackComposer.`Name` = tracks.`Composer` 
 LEFT JOIN `Lyricist` trackLyricist ON trackLyricist.`Name` = tracks.`Lyricist` 
@@ -6794,17 +7321,22 @@ tracks.`Priority` = (
      FROM 
      `Tracks` tracks2 
      WHERE 
+     tracks.`TrackNumber` IS tracks2.`TrackNumber` AND
+     tracks.`DiscNumber` IS tracks2.`DiscNumber` AND
      tracks.`Title` = tracks2.`Title` AND 
-     (tracks.`ArtistName` IS NULL OR tracks.`ArtistName` = tracks2.`ArtistName`) AND 
-     (tracks.`AlbumTitle` IS NULL OR tracks.`AlbumTitle` = tracks2.`AlbumTitle`) AND 
-     (tracks.`AlbumArtistName` IS NULL OR tracks.`AlbumArtistName` = tracks2.`AlbumArtistName`) AND 
-     (tracks.`AlbumPath` IS NULL OR tracks.`AlbumPath` = tracks2.`AlbumPath`)
+     tracks.`ArtistName` IS tracks2.`ArtistName` AND
+     tracks.`AlbumTitle` IS tracks2.`AlbumTitle` AND
+     tracks.`AlbumArtistName` IS tracks2.`AlbumArtistName` AND
+     tracks.`AlbumPath` IS tracks2.`AlbumPath`
 )
 ORDER BY 
-album.`Title` ASC, 
-tracks.`DiscNumber` ASC, 
-tracks.`TrackNumber` ASC, 
-tracks.`Title` ASC
+album.`Title` COLLATE NOCASE ASC,
+album.`AlbumPath` ASC,
+album.`ID` ASC,
+(CASE WHEN IFNULL(tracks.`DiscNumber`, 0) < 1 THEN 1 ELSE tracks.`DiscNumber` END) ASC, 
+tracks.`TrackNumber` ASC,
+tracks.`Title` ASC,
+tracks.`FileName` ASC
 
 )"_s;
 
@@ -6815,6 +7347,21 @@ tracks.`Title` ASC
             qCCritical(orgKdeElisaDatabase) << "DatabaseInterface::initDataQueries" << d->mSelectTracksFromArtist.lastError();
 
             Q_EMIT databaseError();
+        }
+
+        {
+            const auto albumArtistText = albumArtistQueryVariant(selectTracksFromArtistQueryText, {
+                {u"(tracks.`ArtistName` = :artistName OR tracks.`AlbumArtistName` = :artistName)"_s, u"(tracks.`AlbumArtistName` = :artistName OR (tracks.`AlbumArtistName` IS NULL AND tracks.`ArtistName` = :artistName))"_s}
+            });
+
+            auto albumArtistResult = prepareQuery(d->mSelectTracksFromAlbumArtist, albumArtistText);
+
+            if (!albumArtistResult) {
+                qCCritical(orgKdeElisaDatabase) << "DatabaseInterface::initDataQueries" << d->mSelectTracksFromAlbumArtist.lastQuery();
+                qCCritical(orgKdeElisaDatabase) << "DatabaseInterface::initDataQueries" << d->mSelectTracksFromAlbumArtist.lastError();
+
+                Q_EMIT databaseError();
+            }
         }
     }
 
@@ -6914,10 +7461,11 @@ FROM
 `Tracks` tracks, 
 `TracksData` tracksMapping 
 LEFT JOIN 
-`Albums` album 
+AlbumMatches album 
 ON 
 tracks.`AlbumTitle` = album.`Title` AND 
-(tracks.`AlbumArtistName` = album.`ArtistName` OR tracks.`AlbumArtistName` IS NULL ) AND 
+(tracks.`AlbumArtistName` IS album.`ArtistName` OR (tracks.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracks.`ArtistName` = album.`ArtistName`)))) AND 
 tracks.`AlbumPath` = album.`AlbumPath` 
 LEFT JOIN `Composer` trackComposer ON trackComposer.`Name` = tracks.`Composer` 
 LEFT JOIN `Lyricist` trackLyricist ON trackLyricist.`Name` = tracks.`Lyricist` 
@@ -6931,17 +7479,20 @@ tracks.`Priority` = (
      FROM 
      `Tracks` tracks2 
      WHERE 
+     tracks.`TrackNumber` IS tracks2.`TrackNumber` AND
+     tracks.`DiscNumber` IS tracks2.`DiscNumber` AND
      tracks.`Title` = tracks2.`Title` AND 
-     (tracks.`ArtistName` IS NULL OR tracks.`ArtistName` = tracks2.`ArtistName`) AND 
-     (tracks.`AlbumTitle` IS NULL OR tracks.`AlbumTitle` = tracks2.`AlbumTitle`) AND 
-     (tracks.`AlbumArtistName` IS NULL OR tracks.`AlbumArtistName` = tracks2.`AlbumArtistName`) AND 
-     (tracks.`AlbumPath` IS NULL OR tracks.`AlbumPath` = tracks2.`AlbumPath`)
+     tracks.`ArtistName` IS tracks2.`ArtistName` AND
+     tracks.`AlbumTitle` IS tracks2.`AlbumTitle` AND
+     tracks.`AlbumArtistName` IS tracks2.`AlbumArtistName` AND
+     tracks.`AlbumPath` IS tracks2.`AlbumPath`
 )
 ORDER BY 
 album.`Title` ASC, 
-tracks.`DiscNumber` ASC, 
-tracks.`TrackNumber` ASC, 
-tracks.`Title` ASC
+(CASE WHEN IFNULL(tracks.`DiscNumber`, 0) < 1 THEN 1 ELSE tracks.`DiscNumber` END) ASC, 
+tracks.`TrackNumber` ASC,
+tracks.`Title` ASC,
+tracks.`FileName` ASC
 
 )"_s;
 
@@ -6970,11 +7521,8 @@ FROM
 `Tracks` tracksFromAlbum1 
 WHERE 
 tracksFromAlbum1.`AlbumTitle` = album.`Title` AND 
-(tracksFromAlbum1.`AlbumArtistName` = album.`ArtistName` OR 
-(tracksFromAlbum1.`AlbumArtistName` IS NULL AND 
-album.`ArtistName` IS NULL 
-) 
-) AND 
+(tracksFromAlbum1.`AlbumArtistName` IS album.`ArtistName` OR (tracksFromAlbum1.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracksFromAlbum1.`ArtistName` = album.`ArtistName`)))) AND
 tracksFromAlbum1.`AlbumPath` = album.`AlbumPath` 
 ) AS ArtistsCount, 
 ( 
@@ -6984,11 +7532,8 @@ FROM
 `Tracks` tracksFromAlbum2 
 WHERE 
 tracksFromAlbum2.`AlbumTitle` = album.`Title` AND 
-(tracksFromAlbum2.`AlbumArtistName` = album.`ArtistName` OR 
-(tracksFromAlbum2.`AlbumArtistName` IS NULL AND 
-album.`ArtistName` IS NULL 
-) 
-) AND 
+(tracksFromAlbum2.`AlbumArtistName` IS album.`ArtistName` OR (tracksFromAlbum2.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracksFromAlbum2.`ArtistName` = album.`ArtistName`)))) AND
 tracksFromAlbum2.`AlbumPath` = album.`AlbumPath` 
 ) AS AllArtists, 
 tracks.`AlbumArtistName`, 
@@ -7007,11 +7552,8 @@ FROM
 `Tracks` tracks2 
 WHERE 
 tracks2.`AlbumTitle` = album.`Title` AND 
-(tracks2.`AlbumArtistName` = album.`ArtistName` OR 
-(tracks2.`AlbumArtistName` IS NULL AND 
-album.`ArtistName` IS NULL
-)
-) AND 
+(tracks2.`AlbumArtistName` IS album.`ArtistName` OR (tracks2.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracks2.`ArtistName` = album.`ArtistName`)))) AND
 tracks2.`AlbumPath` = album.`AlbumPath` 
 ) as `IsSingleDiscAlbum`, 
 trackGenre.`Name`, 
@@ -7038,11 +7580,8 @@ tracksCover.`HasEmbeddedCover` = 1 AND
 tracksCover.`FileName` = tracks.`FileName` ) OR 
 ( 
 tracksCover.`AlbumTitle` = album.`Title` AND 
-(tracksCover.`AlbumArtistName` = album.`ArtistName` OR 
-(tracksCover.`AlbumArtistName` IS NULL AND 
-album.`ArtistName` IS NULL 
-) 
-) AND 
+(tracksCover.`AlbumArtistName` IS album.`ArtistName` OR (tracksCover.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracksCover.`ArtistName` = album.`ArtistName`)))) AND
 tracksCover.`AlbumPath` = album.`AlbumPath` 
 ) 
 ) 
@@ -7051,10 +7590,11 @@ FROM
 `Tracks` tracks, 
 `TracksData` tracksMapping 
 LEFT JOIN 
-`Albums` album 
+AlbumMatches album 
 ON 
 tracks.`AlbumTitle` = album.`Title` AND 
-(tracks.`AlbumArtistName` = album.`ArtistName` OR tracks.`AlbumArtistName` IS NULL ) AND 
+(tracks.`AlbumArtistName` IS album.`ArtistName` OR (tracks.`AlbumArtistName` IS NULL AND
+    (album.Fallback = 'single' OR (album.Fallback = 'artist' AND tracks.`ArtistName` = album.`ArtistName`)))) AND 
 tracks.`AlbumPath` = album.`AlbumPath` 
 LEFT JOIN `Composer` trackComposer ON trackComposer.`Name` = tracks.`Composer` 
 LEFT JOIN `Lyricist` trackLyricist ON trackLyricist.`Name` = tracks.`Lyricist` 
@@ -7069,17 +7609,22 @@ tracks.`Priority` = (
      FROM 
      `Tracks` tracks2 
      WHERE 
+     tracks.`TrackNumber` IS tracks2.`TrackNumber` AND
+     tracks.`DiscNumber` IS tracks2.`DiscNumber` AND
      tracks.`Title` = tracks2.`Title` AND 
-     (tracks.`ArtistName` IS NULL OR tracks.`ArtistName` = tracks2.`ArtistName`) AND 
-     (tracks.`AlbumTitle` IS NULL OR tracks.`AlbumTitle` = tracks2.`AlbumTitle`) AND 
-     (tracks.`AlbumArtistName` IS NULL OR tracks.`AlbumArtistName` = tracks2.`AlbumArtistName`) AND 
-     (tracks.`AlbumPath` IS NULL OR tracks.`AlbumPath` = tracks2.`AlbumPath`)
+     tracks.`ArtistName` IS tracks2.`ArtistName` AND
+     tracks.`AlbumTitle` IS tracks2.`AlbumTitle` AND
+     tracks.`AlbumArtistName` IS tracks2.`AlbumArtistName` AND
+     tracks.`AlbumPath` IS tracks2.`AlbumPath`
 )
 ORDER BY 
-album.`Title` ASC, 
-tracks.`DiscNumber` ASC, 
-tracks.`TrackNumber` ASC, 
-tracks.`Title` ASC
+album.`Title` COLLATE NOCASE ASC,
+album.`AlbumPath` ASC,
+album.`ID` ASC,
+(CASE WHEN IFNULL(tracks.`DiscNumber`, 0) < 1 THEN 1 ELSE tracks.`DiscNumber` END) ASC, 
+tracks.`TrackNumber` ASC,
+tracks.`Title` ASC,
+tracks.`FileName` ASC
 
 )"_s;
 
@@ -7090,6 +7635,21 @@ tracks.`Title` ASC
             qCCritical(orgKdeElisaDatabase) << "DatabaseInterface::initDataQueries" << d->mSelectTracksFromArtistAndGenre.lastError();
 
             Q_EMIT databaseError();
+        }
+
+        {
+            const auto albumArtistText = albumArtistQueryVariant(selectTracksFromArtistAndGenreQueryText, {
+                {u"(tracks.`ArtistName` = :artistName OR tracks.`AlbumArtistName` = :artistName)"_s, u"(tracks.`AlbumArtistName` = :artistName OR (tracks.`AlbumArtistName` IS NULL AND tracks.`ArtistName` = :artistName))"_s}
+            });
+
+            auto albumArtistResult = prepareQuery(d->mSelectTracksFromAlbumArtistAndGenre, albumArtistText);
+
+            if (!albumArtistResult) {
+                qCCritical(orgKdeElisaDatabase) << "DatabaseInterface::initDataQueries" << d->mSelectTracksFromAlbumArtistAndGenre.lastQuery();
+                qCCritical(orgKdeElisaDatabase) << "DatabaseInterface::initDataQueries" << d->mSelectTracksFromAlbumArtistAndGenre.lastError();
+
+                Q_EMIT databaseError();
+            }
         }
     }
 
@@ -7543,7 +8103,8 @@ void DatabaseInterface::internalInsertOneTrack(const DataTypes::TrackDataType &o
     if (isNewTrack) {
         insertTrackOrigin(oneTrack.resourceURI(), oneTrack.fileModificationTime(),
                           QDateTime::currentDateTime());
-    } else if (!d->mSelectTracksMapping.record().value(0).isNull() && d->mSelectTracksMapping.record().value(0).toULongLong() != 0) {
+    } else {
+        // Also refresh the timestamp when reattaching detached history.
         updateTrackOrigin(oneTrack.resourceURI(), oneTrack.fileModificationTime());
     }
 
@@ -7906,7 +8467,7 @@ qulonglong DatabaseInterface::internalInsertTrack(const DataTypes::TrackDataType
             QUrl::RemovePassword | QUrl::RemovePort | QUrl::RemoveQuery |
             QUrl::RemoveScheme | QUrl::RemoveUserInfo;
 
-    const auto &trackPath = oneTrack.resourceURI().toString(currentOptions);
+    const auto trackPath = albumGroupingPath(oneTrack, oneTrack.resourceURI().toString(currentOptions));
     const auto trackTitle = !oneTrack.title().isEmpty() ? oneTrack.title() : oneTrack.resourceURI().fileName();
 
     auto albumCover = oneTrack.hasEmbeddedCover() ? QUrl{} : oneTrack.albumCover();
@@ -7922,7 +8483,7 @@ qulonglong DatabaseInterface::internalInsertTrack(const DataTypes::TrackDataType
         qCDebug(orgKdeElisaDatabase()) << "DatabaseInterface::internalInsertTrack" << existingTrackId << oldTrack;
         const auto oldAlbumId = oldTrack.albumId();
 
-        if (oldTrack.isSameTrack(oneTrack)) {
+        if (oldAlbumId == albumId && oldTrack.isSameTrack(oneTrack)) {
             return resultId;
         }
 
@@ -8129,6 +8690,20 @@ DataTypes::TrackDataType DatabaseInterface::buildTrackDataFromDatabaseRecord(con
         result[DataTypes::TrackDataType::key_type::SampleRateRole] = trackRecord.value(DatabaseInterfacePrivate::TrackSamplerate);
     }
     result[DataTypes::TrackDataType::key_type::HasEmbeddedCover] = trackRecord.value(DatabaseInterfacePrivate::TrackHasEmbeddedCover);
+    if (!trackRecord.value(DatabaseInterfacePrivate::TrackImportDate).isNull()) {
+        // day precision: tracks added on the same day stay grouped by album and track number
+        // (time zone maths are slow and whole albums share a day, so the last day is cached)
+        thread_local qint64 cachedDayStart = 0;
+        thread_local qint64 cachedDayEnd = 0;
+        thread_local QDateTime cachedDay;
+        const auto importTime = trackRecord.value(DatabaseInterfacePrivate::TrackImportDate).toLongLong();
+        if (importTime < cachedDayStart || importTime >= cachedDayEnd) {
+            cachedDay = QDateTime::fromMSecsSinceEpoch(importTime).date().startOfDay();
+            cachedDayStart = cachedDay.toMSecsSinceEpoch();
+            cachedDayEnd = cachedDay.addDays(1).toMSecsSinceEpoch();
+        }
+        result[DataTypes::TrackDataType::key_type::ImportDateRole] = cachedDay;
+    }
     result[DataTypes::TrackDataType::key_type::FileModificationTime] = trackRecord.value(DatabaseInterfacePrivate::TrackFileModifiedTime).toDateTime();
     if (!trackRecord.value(DatabaseInterfacePrivate::TrackFirstPlayDate).isNull()) {
         result[DataTypes::TrackDataType::key_type::FirstPlayDate] = trackRecord.value(DatabaseInterfacePrivate::TrackFirstPlayDate);
@@ -8179,11 +8754,6 @@ void DatabaseInterface::internalRemoveTracksList(const QList<QUrl> &removedTrack
 {
     QSet<qulonglong> modifiedAlbums;
 
-    QUrl::FormattingOptions currentOptions = QUrl::PreferLocalFile |
-            QUrl::RemoveAuthority | QUrl::RemoveFilename | QUrl::RemoveFragment |
-            QUrl::RemovePassword | QUrl::RemovePort | QUrl::RemoveQuery |
-            QUrl::RemoveScheme | QUrl::RemoveUserInfo;
-
     for (const auto &removedTrackFileName : removedTracks) {
         auto removedTrackId = internalTrackIdFromFileName(removedTrackFileName);
 
@@ -8193,8 +8763,8 @@ void DatabaseInterface::internalRemoveTracksList(const QList<QUrl> &removedTrack
 
         removeTrackInDatabase(removedTrackId);
 
-        const auto &trackPath = oneRemovedTrack.resourceURI().toString(currentOptions);
-        const auto &modifiedAlbumId = internalAlbumIdFromTitleAndArtist(oneRemovedTrack.album(), oneRemovedTrack.albumArtist(), trackPath);
+        // The stored id is edition-specific even after the file has disappeared.
+        const auto modifiedAlbumId = oneRemovedTrack.albumId();
 
         if (modifiedAlbumId) {
             recordModifiedAlbum(modifiedAlbumId);
@@ -8209,6 +8779,12 @@ void DatabaseInterface::internalRemoveTracksList(const QList<QUrl> &removedTrack
         d->mPossiblyRemovedComposerIds.insert(internalComposerIdFromName(oneRemovedTrack.composer()));
         d->mPossiblyRemovedLyricistsIds.insert(internalLyricistIdFromName(oneRemovedTrack.lyricist()));
 
+        // Keep play history by original URL when an entire folder vanishes.
+        // It can reappear after a rename or a removable volume reconnects.
+        if (removedTrackFileName.isLocalFile()
+            && !QFileInfo::exists(QFileInfo(removedTrackFileName.toLocalFile()).absolutePath())) {
+            continue;
+        }
         d->mRemoveTracksMapping.bindValue(QStringLiteral(":fileName"), removedTrackFileName.toString());
 
         auto result = execQuery(d->mRemoveTracksMapping);
@@ -8226,6 +8802,10 @@ void DatabaseInterface::internalRemoveTracksList(const QList<QUrl> &removedTrack
         d->mRemoveTracksMapping.finish();
     }
 
+    const QUrl::FormattingOptions currentOptions = QUrl::PreferLocalFile |
+            QUrl::RemoveAuthority | QUrl::RemoveFilename | QUrl::RemoveFragment |
+            QUrl::RemovePassword | QUrl::RemovePort | QUrl::RemoveQuery |
+            QUrl::RemoveScheme | QUrl::RemoveUserInfo;
     for (auto modifiedAlbumId : modifiedAlbums) {
         const auto &modifiedAlbumData = internalOneAlbumPartialData(modifiedAlbumId);
 
@@ -8233,7 +8813,7 @@ void DatabaseInterface::internalRemoveTracksList(const QList<QUrl> &removedTrack
 
         if (!modifiedAlbumData.isEmpty() && tracksCount) {
             const auto modifiedAlbum = internalOneAlbumData(modifiedAlbumId);
-            if (updateAlbumFromId(modifiedAlbumId, modifiedAlbum.at(0).albumCover(), modifiedAlbum.at(0), modifiedAlbum.at(0).resourceURI().toString(currentOptions))) {
+            if (updateAlbumFromId(modifiedAlbumId, modifiedAlbum.at(0).albumCover(), modifiedAlbum.at(0), albumGroupingPath(modifiedAlbum.at(0), modifiedAlbum.at(0).resourceURI().toString(currentOptions)))) {
                 for (const auto &oneTrack : modifiedAlbum) {
                     recordModifiedTrack(oneTrack.databaseId());
                 }
@@ -9031,29 +9611,31 @@ qulonglong DatabaseInterface::internalRadioIdFromHttpAddress(const QString &http
 
 DataTypes::ListTrackDataType DatabaseInterface::internalTracksFromAuthor(const QString &ArtistName)
 {
+    auto &tracksQuery = useAlbumArtistInArtistsView() ? d->mSelectTracksFromAlbumArtist : d->mSelectTracksFromArtist;
+
     auto allTracks = DataTypes::ListTrackDataType{};
 
-    d->mSelectTracksFromArtist.bindValue(QStringLiteral(":artistName"), ArtistName);
+    tracksQuery.bindValue(QStringLiteral(":artistName"), ArtistName);
 
-    auto result = execQuery(d->mSelectTracksFromArtist);
+    auto result = execQuery(tracksQuery);
 
-    if (!result || !d->mSelectTracksFromArtist.isSelect() || !d->mSelectTracksFromArtist.isActive()) {
+    if (!result || !tracksQuery.isSelect() || !tracksQuery.isActive()) {
         Q_EMIT databaseError();
 
-        qCCritical(orgKdeElisaDatabase) << "DatabaseInterface::tracksFromAuthor" << d->mSelectTracksFromArtist.lastQuery();
-        qCCritical(orgKdeElisaDatabase) << "DatabaseInterface::tracksFromAuthor" << d->mSelectTracksFromArtist.boundValues();
-        qCCritical(orgKdeElisaDatabase) << "DatabaseInterface::tracksFromAuthor" << d->mSelectTracksFromArtist.lastError();
+        qCCritical(orgKdeElisaDatabase) << "DatabaseInterface::tracksFromAuthor" << tracksQuery.lastQuery();
+        qCCritical(orgKdeElisaDatabase) << "DatabaseInterface::tracksFromAuthor" << tracksQuery.boundValues();
+        qCCritical(orgKdeElisaDatabase) << "DatabaseInterface::tracksFromAuthor" << tracksQuery.lastError();
 
         return allTracks;
     }
 
-    while (d->mSelectTracksFromArtist.next()) {
-        const auto &currentRecord = d->mSelectTracksFromArtist.record();
+    while (tracksQuery.next()) {
+        const auto &currentRecord = tracksQuery.record();
 
         allTracks.push_back(buildTrackDataFromDatabaseRecord(currentRecord));
     }
 
-    d->mSelectTracksFromArtist.finish();
+    tracksQuery.finish();
 
     return allTracks;
 }
@@ -9089,30 +9671,32 @@ DataTypes::ListTrackDataType DatabaseInterface::internalTracksFromGenre(const QS
 
 DataTypes::ListTrackDataType DatabaseInterface::internalTracksFromAuthorAndGenre(const QString &artistName, const QString &genre)
 {
+    auto &tracksQuery = useAlbumArtistInArtistsView() ? d->mSelectTracksFromAlbumArtistAndGenre : d->mSelectTracksFromArtistAndGenre;
+
     auto allTracks = DataTypes::ListTrackDataType{};
 
-    d->mSelectTracksFromArtistAndGenre.bindValue(QStringLiteral(":artistName"), artistName);
-    d->mSelectTracksFromArtistAndGenre.bindValue(QStringLiteral(":genre"), genre);
+    tracksQuery.bindValue(QStringLiteral(":artistName"), artistName);
+    tracksQuery.bindValue(QStringLiteral(":genre"), genre);
 
-    auto result = execQuery(d->mSelectTracksFromArtistAndGenre);
+    auto result = execQuery(tracksQuery);
 
-    if (!result || !d->mSelectTracksFromArtistAndGenre.isSelect() || !d->mSelectTracksFromArtistAndGenre.isActive()) {
+    if (!result || !tracksQuery.isSelect() || !tracksQuery.isActive()) {
         Q_EMIT databaseError();
 
-        qCCritical(orgKdeElisaDatabase) << "DatabaseInterface::tracksFromAuthorAndGenre" << d->mSelectTracksFromArtistAndGenre.lastQuery();
-        qCCritical(orgKdeElisaDatabase) << "DatabaseInterface::tracksFromAuthorAndGenre" << d->mSelectTracksFromArtistAndGenre.boundValues();
-        qCCritical(orgKdeElisaDatabase) << "DatabaseInterface::tracksFromAuthorAndGenre" << d->mSelectTracksFromArtistAndGenre.lastError();
+        qCCritical(orgKdeElisaDatabase) << "DatabaseInterface::tracksFromAuthorAndGenre" << tracksQuery.lastQuery();
+        qCCritical(orgKdeElisaDatabase) << "DatabaseInterface::tracksFromAuthorAndGenre" << tracksQuery.boundValues();
+        qCCritical(orgKdeElisaDatabase) << "DatabaseInterface::tracksFromAuthorAndGenre" << tracksQuery.lastError();
 
         return allTracks;
     }
 
-    while (d->mSelectTracksFromArtistAndGenre.next()) {
-        const auto &currentRecord = d->mSelectTracksFromArtistAndGenre.record();
+    while (tracksQuery.next()) {
+        const auto &currentRecord = tracksQuery.record();
 
         allTracks.push_back(buildTrackDataFromDatabaseRecord(currentRecord));
     }
 
-    d->mSelectTracksFromArtistAndGenre.finish();
+    tracksQuery.finish();
 
     return allTracks;
 }
@@ -9146,6 +9730,24 @@ QList<qulonglong> DatabaseInterface::internalAlbumIdsFromAuthor(const QString &A
     return allAlbumIds;
 }
 
+void DatabaseInterface::artistImages(const QString &artist, DataTypes::ArtistDataType &data)
+{
+    // a photo of the artist (Wikimedia Commons) when there is one; otherwise up to four album covers
+    bool known = false;
+    const auto photo = AlbumLookup::instance()->cachedArtistPhoto(artist, &known);
+    if (!photo.isEmpty()) {
+        data[DataTypes::MultipleImageUrlsRole] = QVariantList{};
+        data[DataTypes::ImageUrlRole] = QUrl::fromLocalFile(photo);
+        return;
+    }
+    if (!known) {
+        AlbumLookup::instance()->requestArtistPhoto(artist);
+    }
+    const auto covers = internalGetLatestFourCoversForArtist(artist);
+    data[DataTypes::MultipleImageUrlsRole] = covers;
+    data[DataTypes::ImageUrlRole] = covers.value(0).toUrl();
+}
+
 DataTypes::ListArtistDataType DatabaseInterface::internalAllArtistsPartialData(QSqlQuery &artistsQuery)
 {
     auto result = DataTypes::ListArtistDataType{};
@@ -9164,9 +9766,7 @@ DataTypes::ListArtistDataType DatabaseInterface::internalAllArtistsPartialData(Q
         newData[DataTypes::GenreRole] = QVariant::fromValue(currentRecord.value(2).toString().split(QStringLiteral(", ")));
         newData[DataTypes::TracksCountRole] = currentRecord.value(3);
 
-        const auto covers = internalGetLatestFourCoversForArtist(currentRecord.value(1).toString());
-        newData[DataTypes::MultipleImageUrlsRole] = covers;
-        newData[DataTypes::ImageUrlRole] = covers.value(0).toUrl();
+        artistImages(currentRecord.value(1).toString(), newData);
 
         newData[DataTypes::ElementTypeRole] = ElisaUtils::Artist;
 
@@ -9327,9 +9927,7 @@ DataTypes::ArtistDataType DatabaseInterface::internalOneArtistPartialData(qulong
         result[DataTypes::TitleRole] = currentRecord.value(1);
         result[DataTypes::GenreRole] = QVariant::fromValue(currentRecord.value(2).toString().split(QStringLiteral(", ")));
 
-        const auto covers = internalGetLatestFourCoversForArtist(currentRecord.value(1).toString());
-        result[DataTypes::MultipleImageUrlsRole] = covers;
-        result[DataTypes::ImageUrlRole] = covers.value(0).toUrl();
+        artistImages(currentRecord.value(1).toString(), result);
 
         result[DataTypes::ElementTypeRole] = ElisaUtils::Artist;
     }
@@ -9469,6 +10067,29 @@ DataTypes::ListTrackDataType DatabaseInterface::internalRecentlyPlayedTracksData
     }
 
     d->mSelectAllRecentlyPlayedTracksQuery.finish();
+
+    return result;
+}
+
+DataTypes::ListTrackDataType DatabaseInterface::internalRecentlyAddedTracksData(int count)
+{
+    auto result = DataTypes::ListTrackDataType{};
+
+    d->mSelectAllRecentlyAddedTracksQuery.bindValue(QStringLiteral(":maximumResults"), count);
+
+    if (!internalGenericPartialData(d->mSelectAllRecentlyAddedTracksQuery)) {
+        return result;
+    }
+
+    while(d->mSelectAllRecentlyAddedTracksQuery.next()) {
+        const auto &currentRecord = d->mSelectAllRecentlyAddedTracksQuery.record();
+
+        auto newData = buildTrackDataFromDatabaseRecord(currentRecord);
+
+        result.push_back(newData);
+    }
+
+    d->mSelectAllRecentlyAddedTracksQuery.finish();
 
     return result;
 }
@@ -9713,30 +10334,32 @@ bool DatabaseInterface::updateAlbumCover(qulonglong albumId, const QUrl &albumAr
 }
 
 QVariantList DatabaseInterface::internalGetLatestFourCoversForArtist(const QString& artistName) {
+    auto &coversQuery = useAlbumArtistInArtistsView() ? d->mSelectUpToFourLatestCoversFromAlbumArtistNameQuery : d->mSelectUpToFourLatestCoversFromArtistNameQuery;
+
     auto covers = QList<QVariant>{};
 
-    d->mSelectUpToFourLatestCoversFromArtistNameQuery.bindValue(QStringLiteral(":artistName"), artistName);
+    coversQuery.bindValue(QStringLiteral(":artistName"), artistName);
 
-    auto queryResult = execQuery(d->mSelectUpToFourLatestCoversFromArtistNameQuery);
+    auto queryResult = execQuery(coversQuery);
 
-    if (!queryResult || !d->mSelectUpToFourLatestCoversFromArtistNameQuery.isSelect() || !d->mSelectUpToFourLatestCoversFromArtistNameQuery.isActive()) {
+    if (!queryResult || !coversQuery.isSelect() || !coversQuery.isActive()) {
         Q_EMIT databaseError();
 
         qCCritical(orgKdeElisaDatabase) << "DatabaseInterface::internalGetLatestFourCoversForArtist"
-                                        << d->mSelectUpToFourLatestCoversFromArtistNameQuery.lastQuery();
+                                        << coversQuery.lastQuery();
         qCCritical(orgKdeElisaDatabase) << "DatabaseInterface::internalGetLatestFourCoversForArtist"
-                                        << d->mSelectUpToFourLatestCoversFromArtistNameQuery.boundValues();
+                                        << coversQuery.boundValues();
         qCCritical(orgKdeElisaDatabase) << "DatabaseInterface::internalGetLatestFourCoversForArtist"
-                                        << d->mSelectUpToFourLatestCoversFromArtistNameQuery.lastError();
+                                        << coversQuery.lastError();
 
-        d->mSelectUpToFourLatestCoversFromArtistNameQuery.finish();
+        coversQuery.finish();
 
         return covers;
     }
 
-    while (d->mSelectUpToFourLatestCoversFromArtistNameQuery.next()) {
-        const auto& cover = d->mSelectUpToFourLatestCoversFromArtistNameQuery.record().value(0).toUrl();
-        const auto& isTrackCover = d->mSelectUpToFourLatestCoversFromArtistNameQuery.record().value(1).toBool();
+    while (coversQuery.next()) {
+        const auto& cover = coversQuery.record().value(0).toUrl();
+        const auto& isTrackCover = coversQuery.record().value(1).toBool();
         if (isTrackCover) {
             covers.push_back(QVariant {QLatin1String {"image://cover/"} + cover.toLocalFile()}.toUrl());
         } else {
@@ -9744,7 +10367,7 @@ QVariantList DatabaseInterface::internalGetLatestFourCoversForArtist(const QStri
         }
     }
 
-    d->mSelectUpToFourLatestCoversFromArtistNameQuery.finish();
+    coversQuery.finish();
 
     return covers;
 }
@@ -9832,6 +10455,54 @@ bool DatabaseInterface::execHasRowQuery(QSqlQuery &query)
     }
     query.finish();
     return result;
+}
+
+bool DatabaseInterface::artistIsAlbumArtist(qulonglong artistId)
+{
+    d->mSelectArtistIsAlbumArtistQuery.bindValue(u":artistId"_s, artistId);
+    return execHasRowQuery(d->mSelectArtistIsAlbumArtistQuery);
+}
+
+QString DatabaseInterface::internalEffectiveAlbumArtist(qulonglong trackId)
+{
+    auto result = QString{};
+
+    d->mSelectTrackEffectiveAlbumArtistQuery.bindValue(u":trackId"_s, trackId);
+    if (execQuery(d->mSelectTrackEffectiveAlbumArtistQuery) && d->mSelectTrackEffectiveAlbumArtistQuery.next()) {
+        result = d->mSelectTrackEffectiveAlbumArtistQuery.value(0).toString();
+    }
+    d->mSelectTrackEffectiveAlbumArtistQuery.finish();
+
+    return result;
+}
+
+int DatabaseInterface::internalAlbumArtistTracksCount(const QString &name)
+{
+    auto result = 0;
+
+    d->mCountAlbumArtistTracksQuery.bindValue(u":name"_s, name);
+    if (execQuery(d->mCountAlbumArtistTracksQuery) && d->mCountAlbumArtistTracksQuery.next()) {
+        result = d->mCountAlbumArtistTracksQuery.value(0).toInt();
+    }
+    d->mCountAlbumArtistTracksQuery.finish();
+
+    return result;
+}
+
+void DatabaseInterface::setHiddenFiles(const QSet<QUrl> &files)
+{
+    QMutexLocker locker(&mHiddenFilesMutex);
+    mHiddenFiles = files;
+}
+
+bool DatabaseInterface::useAlbumArtistInArtistsView() const
+{
+    return mUseAlbumArtistInArtistsView.load();
+}
+
+void DatabaseInterface::setUseAlbumArtistInArtistsView(bool value)
+{
+    mUseAlbumArtistInArtistsView.store(value);
 }
 
 bool DatabaseInterface::artistHasTracks(qulonglong artistId)

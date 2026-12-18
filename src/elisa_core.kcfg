@@ -41,8 +41,50 @@
       false
     </default>
   </entry>
+  <entry key="CheckForUpdatesAtStartup" type="Bool" >
+    <label>Look for a newer build every time Elisa starts</label>
+    <default>
+      true
+    </default>
+  </entry>
+  <entry key="CrossfadeSeconds" type="Int" >
+    <label>Seconds over which one song fades into the next (0 turns crossfade off)</label>
+    <default>
+      0
+    </default>
+    <min>0</min>
+    <max>12</max>
+  </entry>
+  <entry key="InstallImportMenu" type="Bool" >
+    <label>Add "Elisa: Import to Music" to the file manager's right-click menu</label>
+    <default>
+      true
+    </default>
+  </entry>
+  <entry key="SortImportedMusic" type="Bool" >
+    <label>Sort music brought in with "Elisa: Import to Music" into Artist/Album folders</label>
+    <default>
+      true
+    </default>
+  </entry>
+  <entry key="ShowFileNames" type="Bool" >
+    <label>Show file names instead of adjusted song names</label>
+    <default>
+      false
+    </default>
+  </entry>
+  <entry key="UseAlbumArtistInArtistsView" type="Bool" >
+    <label>Only list album artists in the Artists view</label>
+    <default>
+      false
+    </default>
+  </entry>
   </group>
   <group name="Playlist">
+   <entry key="MatchArtistRecordings" type="Bool">
+    <label>Keep the first identical recording in artist Play All</label>
+    <default>true</default>
+   </entry>
    <entry key="AlwaysUseAbsolutePlaylistPaths" type="Bool" >
    <default>
      false
@@ -63,8 +105,8 @@
     <choice name="ContextView" />
     <choice name="RecentlyPlayed" />
     <choice name="FrequentlyPlayed" />
-    <choice name="AllAlbums" />
     <choice name="AllArtists" />
+    <choice name="AllAlbums" />
     <choice name="AllTracks" />
     <choice name="AllGenres" />
     <choice name="Files" />

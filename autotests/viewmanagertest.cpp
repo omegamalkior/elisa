@@ -89,7 +89,7 @@ private Q_SLOTS:
         QCOMPARE(openTrackViewSpy.count(), 0);
         QCOMPARE(popOneViewSpy.count(), 0);
 
-        viewManager.openView(3);
+        viewManager.openView(4);
 
         QCOMPARE(openGridViewSpy.count(), 1);
         QCOMPARE(openTrackViewSpy.count(), 0);
@@ -112,7 +112,7 @@ private Q_SLOTS:
         QCOMPARE(openTrackViewSpy.at(0).at(0).value<ViewConfigurationData*>()->dataFilter()[DataTypes::TitleRole].toString(), QStringLiteral("album1"));
         QCOMPARE(openTrackViewSpy.at(0).at(0).value<ViewConfigurationData*>()->dataFilter()[DataTypes::ArtistRole].toString(), QStringLiteral("artist1"));
 
-        viewManager.openView(3);
+        viewManager.openView(4);
 
         QCOMPARE(openGridViewSpy.count(), 2);
         QCOMPARE(openTrackViewSpy.count(), 1);
@@ -153,7 +153,7 @@ private Q_SLOTS:
         QCOMPARE(openTrackViewSpy.count(), 0);
         QCOMPARE(popOneViewSpy.count(), 0);
 
-        viewManager.openView(3);
+        viewManager.openView(4);
 
         QCOMPARE(openGridViewSpy.count(), 1);
         QCOMPARE(openTrackViewSpy.count(), 0);
@@ -244,7 +244,7 @@ private Q_SLOTS:
         QCOMPARE(openTrackViewSpy.count(), 0);
         QCOMPARE(popOneViewSpy.count(), 0);
 
-        viewManager.openView(4);
+        viewManager.openView(3);
 
         QCOMPARE(openGridViewSpy.count(), 1);
         QCOMPARE(openTrackViewSpy.count(), 0);
@@ -267,7 +267,7 @@ private Q_SLOTS:
         QCOMPARE(openGridViewSpy.at(1).at(0).value<ViewConfigurationData*>()->dataType(), ElisaUtils::Album);
         QCOMPARE(openGridViewSpy.at(1).at(0).value<ViewConfigurationData*>()->dataFilter()[DataTypes::ArtistRole].toString(), QStringLiteral("artist1"));
 
-        viewManager.openView(4);
+        viewManager.openView(3);
 
         QCOMPARE(openGridViewSpy.count(), 3);
         QCOMPARE(openTrackViewSpy.count(), 0);
@@ -308,7 +308,7 @@ private Q_SLOTS:
         QCOMPARE(openTrackViewSpy.count(), 0);
         QCOMPARE(popOneViewSpy.count(), 0);
 
-        viewManager.openView(4);
+        viewManager.openView(3);
 
         QCOMPARE(openGridViewSpy.count(), 1);
         QCOMPARE(openTrackViewSpy.count(), 0);

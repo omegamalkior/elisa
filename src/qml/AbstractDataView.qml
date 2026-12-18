@@ -149,7 +149,14 @@ FocusScope {
 
             onEnqueue: abstractView.contentModel.enqueueAll(ElisaUtils.AppendPlayList, ElisaUtils.DoNotTriggerPlay)
 
-            onReplaceAndPlay: abstractView.contentModel.enqueueAll(ElisaUtils.ReplacePlayList, ElisaUtils.TriggerPlay)
+            onReplaceAndPlay: {
+                if ((abstractView.modelType === ElisaUtils.Album || abstractView.modelType === ElisaUtils.Track) &&
+                    (abstractView.filterType === ElisaUtils.FilterByArtist || abstractView.filterType === ElisaUtils.FilterByGenreAndArtist)) {
+                    abstractView.contentModel.playArtistView()
+                } else {
+                    abstractView.contentModel.enqueueAll(ElisaUtils.ReplacePlayList, ElisaUtils.TriggerPlay)
+                }
+            }
 
             onPlayNext: abstractView.contentModel.enqueueAll(ElisaUtils.AfterCurrentTrack, ElisaUtils.DoNotTriggerPlay)
 
