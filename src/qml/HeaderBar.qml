@@ -113,7 +113,9 @@ FocusScope {
         //if the file does not have embedded cover images, fall back to generic
         const fallbackBackground = Qt.resolvedUrl(Theme.defaultBackgroundImage);
         background.pendingImageIncubator = backgroundComponent.incubateObject(background, {
-            "source": (image === "" || image === Qt.url("") || image === undefined || image === null) ? fallbackBackground : image,
+            // theme icons (for example image://icon/error for a song that is not resolved yet) are not
+            // cover art: show the default background for them, as before the 26.12 change
+            "source": (image === "" || image === Qt.url("") || image === undefined || image === null || String(image).startsWith("image://icon/")) ? fallbackBackground : image,
             "opacity": 0,
         });
         images.pendingImageIncubator = mainIconComponent.incubateObject(images, {

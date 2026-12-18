@@ -51,6 +51,10 @@ MediaPlayer2Player::MediaPlayer2Player(MediaPlayListProxyModel *playListControle
 
     connect(m_manageAudioPlayer, &ManageAudioPlayer::playerSourceChanged,
             this, &MediaPlayer2Player::playerSourceChanged, Qt::QueuedConnection);
+    // 26.12 gapless (and crossfade) switches move on without a new player source:
+    // refresh the now-playing information when the current track changes as well
+    connect(m_manageAudioPlayer, &ManageAudioPlayer::currentTrackChanged,
+            this, &MediaPlayer2Player::playerSourceChanged, Qt::QueuedConnection);
     connect(m_manageMediaPlayerControl, &ManageMediaPlayerControl::playControlEnabledChanged,
             this, &MediaPlayer2Player::playControlEnabledChanged);
     connect(m_manageMediaPlayerControl, &ManageMediaPlayerControl::skipBackwardControlEnabledChanged,

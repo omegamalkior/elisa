@@ -37,7 +37,7 @@ int main(int argc,char **argv) {
     VERIFY(cache.open(QIODevice::WriteOnly));
     cache.write(R"({"artist\naster":"","artist\nother":""})");
     cache.close();
-    Elisa::ElisaConfiguration::instance(tmp.filePath(QStringLiteral("testconfig")));
+    qputenv("XDG_CONFIG_HOME",tmp.path().toUtf8()); // 26.12: the settings file is always elisarc in the config folder
     DatabaseInterface db;
     db.init(QStringLiteral("isolated"),tmp.filePath(QStringLiteral("music.db")));
     DataTypes::ListTrackDataType tracks;

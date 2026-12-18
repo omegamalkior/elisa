@@ -10,7 +10,9 @@
 #include "playlistparser.h"
 #include "elisa_settings.h"
 #include "mediaplaylist.h"
+#include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <qdebug.h>
 #include <qfiledevice.h>
 #include <qmimetype.h>
@@ -97,6 +99,14 @@ std::optional<PlaylistModel> M3uPlaylistLoader::read(QTextStream *stream)
     rootPath += QDir::separator();
 
     const QUrl baseUrl = QUrl::fromLocalFile(rootPath);
+
+    // relative entries are looked for next to the playlist file first (as in 26.08),
+    // then in the music folder
+    QString playlistDir;
+    if (const auto file = qobject_cast<QFile *>(stream->device())) {
+        playlistDir = QFileInfo(file->fileName()).absolutePath();
+    }
+
     QList<MediaPlayListEntry> result;
 
     while (!stream->atEnd()) {
@@ -118,7 +128,12 @@ std::optional<PlaylistModel> M3uPlaylistLoader::read(QTextStream *stream)
                 const QString localPath = candidateUrl.toLocalFile();
 
                 if (!QFileInfo(localPath).isAbsolute()) {
-                    url = baseUrl.resolved(QUrl(line));
+                    const QString besidePlaylist = playlistDir.isEmpty() ? QString{} : QDir(playlistDir).absoluteFilePath(line);
+                    if (!besidePlaylist.isEmpty() && QFileInfo::exists(besidePlaylist)) {
+                        url = QUrl::fromLocalFile(besidePlaylist);
+                    } else {
+                        url = baseUrl.resolved(QUrl(line));
+                    }
                 } else {
                     url = candidateUrl;
                 }
