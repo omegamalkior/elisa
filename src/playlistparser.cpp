@@ -119,7 +119,14 @@ std::optional<PlaylistModel> M3uPlaylistLoader::read(QTextStream *stream)
         line = line.trimmed();
 
         QUrl url;
-        if (line.contains(QStringLiteral("://"))) {
+        // a plain relative name such as "song.flac" is a file beside the playlist
+        // (QUrl::fromUserInput would take it for a web address)
+        const QString besidePlaylist = (playlistDir.isEmpty() || line.contains(QStringLiteral("://")) || QDir::isAbsolutePath(line))
+            ? QString{}
+            : QDir(playlistDir).absoluteFilePath(line);
+        if (!besidePlaylist.isEmpty() && QFileInfo::exists(besidePlaylist)) {
+            url = QUrl::fromLocalFile(besidePlaylist);
+        } else if (line.contains(QStringLiteral("://"))) {
             url = QUrl(line);
         } else {
             const QUrl candidateUrl = QUrl::fromUserInput(line);
@@ -128,12 +135,7 @@ std::optional<PlaylistModel> M3uPlaylistLoader::read(QTextStream *stream)
                 const QString localPath = candidateUrl.toLocalFile();
 
                 if (!QFileInfo(localPath).isAbsolute()) {
-                    const QString besidePlaylist = playlistDir.isEmpty() ? QString{} : QDir(playlistDir).absoluteFilePath(line);
-                    if (!besidePlaylist.isEmpty() && QFileInfo::exists(besidePlaylist)) {
-                        url = QUrl::fromLocalFile(besidePlaylist);
-                    } else {
-                        url = baseUrl.resolved(QUrl(line));
-                    }
+                    url = baseUrl.resolved(QUrl(line));
                 } else {
                     url = candidateUrl;
                 }
