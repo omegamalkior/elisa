@@ -81,6 +81,11 @@ public:
 
     bool mQueuedStatusUpdate = false;
 
+    // seek workaround: the song is loaded again (see AudioWrapper::seekNeedsReload)
+    bool mReloading = false;
+
+    qint64 mReloadPosition = 0;
+
     DragonPlayer *otherPlayer()
     {
         return mPlayer == &mPlayerA ? &mPlayerB : &mPlayerA;
@@ -168,7 +173,12 @@ AudioWrapper::AudioWrapper(QObject *parent)
             }
         });
         connect(player, &DragonPlayer::statusChanged, this, [this, player](DragonPlayer::MediaStatus status) {
-            if (player == d->mPlayer) {
+            if (player == d->mPlayer && d->mReloading) {
+                if (status == DragonPlayer::MediaStatus::LoadedMedia || status == DragonPlayer::MediaStatus::BufferedMedia
+                    || status == DragonPlayer::MediaStatus::InvalidMedia) {
+                    finishReload();
+                }
+            } else if (player == d->mPlayer) {
                 queueStatusChanged();
             } else if (player == d->mFadingPlayer && status == DragonPlayer::MediaStatus::EndOfMedia) {
                 // the previous song has ended before the fade did
@@ -373,7 +383,71 @@ void AudioWrapper::setPosition(qint64 position)
     }
 
     finishCrossfade();
+    if (seekNeedsReload(position)) {
+        reloadAt(position);
+        return;
+    }
     d->mPlayer->setPosition(std::chrono::milliseconds{position});
+}
+
+/*
+ * Dragon Media Backend 0.90.1 workaround: once a song has been read to its end
+ * (the last seconds are already decoded and only waiting in the output), a seek
+ * back leaves the player "playing" with a position stuck near the target and no
+ * sound (seen with seek near the end, then Previous). Loading the song again and
+ * seeking once it is loaded avoids it. Only backward seeks in the last seconds
+ * (or after the end) take this path, so normal seeking is unchanged.
+ */
+bool AudioWrapper::seekNeedsReload(qint64 position) const
+{
+    if (d->mReloading || !d->mPlayer->source().isValid()) {
+        return false;
+    }
+
+    if (d->mPlayer->status() == DragonPlayer::MediaStatus::EndOfMedia) {
+        return true;
+    }
+
+    const qint64 duration = d->mPlayer->duration().value_or(0ms).count();
+    const qint64 current = d->mPlayer->position().count();
+    return duration > 0 && position < current && duration - current < 3000;
+}
+
+void AudioWrapper::reloadAt(qint64 position)
+{
+    qCDebug(orgKdeElisaPlayerDragon) << "AudioWrapper::reloadAt" << position;
+
+    const QUrl source = d->mPlayer->source();
+    const bool wasPaused = d->mPlayer->playbackState() == DragonPlayer::PlaybackState::PausedState;
+
+    d->mReloading = true;
+    d->mReloadPosition = position;
+    d->mPlayer->setSource(source);
+    if (d->mNextSource.isValid()) {
+        d->mPlayer->setNextSource(d->mNextSource);
+    }
+    if (wasPaused) {
+        d->mPlayer->pause();
+    } else {
+        d->mPlayer->play();
+    }
+
+    // never wait forever for the reload
+    QTimer::singleShot(3000, this, [this]() {
+        if (d->mReloading) {
+            finishReload();
+        }
+    });
+}
+
+void AudioWrapper::finishReload()
+{
+    d->mReloading = false;
+    if (d->mReloadPosition > 0) {
+        d->mPlayer->setPosition(std::chrono::milliseconds{d->mReloadPosition});
+    }
+    d->mReloadPosition = 0;
+    queueStatusChanged();
 }
 
 void AudioWrapper::play()
@@ -416,6 +490,10 @@ void AudioWrapper::seek(qint64 position)
     qCDebug(orgKdeElisaPlayerDragon) << "AudioWrapper::seek" << position;
 
     finishCrossfade();
+    if (seekNeedsReload(position)) {
+        reloadAt(position);
+        return;
+    }
     d->mPlayer->setPosition(std::chrono::milliseconds{position});
 }
 
@@ -533,6 +611,11 @@ void AudioWrapper::mediaStatusChanged()
 void AudioWrapper::notifyStatusChanges()
 {
     d->mQueuedStatusUpdate = false;
+
+    // the song is being loaded again for a seek: the rest of Elisa keeps its state
+    if (d->mReloading) {
+        return;
+    }
 
     auto currentState = mapPlaybackState(d->mPlayer->playbackState());
     const auto currentStatus = mapMediaStatus(d->mPlayer->status());

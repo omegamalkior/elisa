@@ -192,6 +192,12 @@ private:
 
     void finishCrossfade();
 
+    [[nodiscard]] bool seekNeedsReload(qint64 position) const;
+
+    void reloadAt(qint64 position);
+
+    void finishReload();
+
     friend class AudioWrapperPrivate;
 
     std::unique_ptr<AudioWrapperPrivate> d;
